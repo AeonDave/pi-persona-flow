@@ -1,5 +1,6 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactElement } from "react";
+import { CriticReview, ReviewHistory } from "./ReviewHistory";
 import {
   Activity, AlertTriangle, Bot, ChevronRight, CircleDot, Clock3, Command, Layers3, Pause, Play,
   Radio, RotateCcw, Search, Server, Sparkles, Terminal, Wifi, X,
@@ -640,6 +641,8 @@ export function Inspector({ graph, selected, onClose, onSelect }: { graph: Graph
         <div><dt>DURATION</dt><dd>{tool.durationMs !== undefined ? formatDuration(tool.durationMs) : tool.status === "running" ? "running" : "—"}</dd></div>
         <div><dt>AGENT</dt><dd><button type="button" className="linkish" onClick={() => onSelect(toolAgent ? { type: "agent", key: tool.agentKey } : { type: "instance", key: toolInstanceKey })}>{toolAgent?.label ?? graph.instances[toolInstanceKey]?.displayName ?? tool.agentId}</button></dd></div>
       </dl>}
+      {instance && <ReviewHistory graph={graph} instance={instance} onOpen={key => onSelect({ type: "agent", key })} />}
+      {agent?.review && <CriticReview review={agent.review} />}
       {(instance || agent || tool) && <ToolCalls key={`${selected?.type ?? "none"}:${selected?.key ?? ""}`} tools={relatedTools} selected={selected} onSelect={onSelect} />}
       <div className="inspector-section"><span className="eyebrow">RECENT TRAFFIC · {visibleMessages.length < relatedMessageCount ? `${visibleMessages.length} of ${relatedMessageCount}` : relatedMessageCount}</span>{relatedMessages.length ? <>{visibleMessages.map((message) => <div className="traffic-row" key={message.key}><span className={`channel-mark ${message.channel}`} /><span className="traffic-copy"><strong>{message.channel.toUpperCase()} · {message.kind}</strong><span title={messageRouteIds(message)}>{messageRoute(message, selected, graph)}</span><em title={messageTraceMetadata(message)}>{message.size} B · {message.wireId ? `wire ${short(message.wireId, 12)} · ` : ""}{message.replyTo ? `reply to ${short(message.replyTo, 12)}` : message.expectsReply ? "reply expected" : "one-way"}</em></span><span className="traffic-state"><b>{message.status}</b><time title={new Date(message.ts).toISOString()}>{relative(message.ts)}</time></span></div>)}{visibleMessages.length < relatedMessageCount && <button type="button" className="history-more" onClick={() => setVisibleTrafficCount((current) => Math.min(relatedMessageCount, current + 5))}>Show {Math.min(5, relatedMessageCount - visibleMessages.length)} more traffic</button>}</> : <div className="empty-small">No message frames for this node.</div>}</div>
     </> : <div className="empty-inspector"><CircleDot size={28} /><p>Select an instance, agent, or tool call to inspect live telemetry.</p></div>}

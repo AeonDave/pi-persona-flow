@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Display producer-reported critic outcomes and optional per-round counts in the existing
+  node inspector. Replay follows the selected position. No workflow commands or execution.
+
 ## [0.3.2](https://github.com/AeonDave/pi-persona-flow/compare/v0.3.1...v0.3.2) - 2026-10-21
 
 - Recover automatically from failed startup and lost shared-service connections with bounded backoff,

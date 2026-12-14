@@ -23,6 +23,13 @@ export interface InstanceDescriptor {
   color?: string;
 }
 
+/** Terminal observation only. No draft, findings, model text or result handles. */
+export interface ReviewSummary {
+  status: "approved" | "exhausted" | "unverified" | "cancelled";
+  rounds: number;
+  checks?: Array<{ open: number; added: number; fixed: number; reopened: number }>;
+}
+
 export interface AgentDescriptor {
   id: string;
   label: string;
@@ -92,7 +99,7 @@ export interface TelemetryPayloadByType {
   "instance.stopped": { reason: string };
   "agent.added": AgentDescriptor;
   "agent.updated": { id: string; patch: Partial<AgentDescriptor> };
-  "agent.removed": { id: string; status?: AgentStatus };
+  "agent.removed": { id: string; status?: AgentStatus; review?: ReviewSummary };
   "agent.cleared": Record<string, never>;
   "tool.started": ToolDescriptor;
   "tool.finished": ToolDescriptor;
@@ -172,7 +179,43 @@ export function projectTelemetryPayload(type: string, value: unknown): Record<st
     const allowed = ["label", "kind", "status", "parentId", "agent", "persona", "model"];
     projected.patch = Object.fromEntries(allowed.filter((field) => field in (projected.patch as Record<string, unknown>)).map((field) => [field, (projected.patch as Record<string, unknown>)[field]]));
   }
+  if (type === "agent.removed") {
+    const review = projectReview((safe as Record<string, unknown>).review, projected.status);
+    if (review) projected.review = review;
+  }
   return projected;
+}
+
+/** Bad optional metadata must not drop a valid removal or masquerade as zero open issues. */
+function projectReview(raw: unknown, execution: unknown): ReviewSummary | undefined {
+  const value = objectPayload(raw);
+  if (!value) return undefined;
+  const { status, rounds, checks } = value;
+  if (status !== "approved" && status !== "exhausted" && status !== "unverified" && status !== "cancelled") return undefined;
+  if (execution !== (status === "approved" ? "done" : status === "cancelled" ? "stopped" : "failed")
+    || typeof rounds !== "number" || !Number.isSafeInteger(rounds) || rounds < 0 || (status === "approved" && !rounds)) return undefined;
+  if (checks === undefined) return { status, rounds };
+  if (!Array.isArray(checks) || rounds > 8 || checks.length > rounds || checks.length < rounds - 1
+    || (status === "approved" && checks.length !== rounds)) return undefined;
+  const rows: NonNullable<ReviewSummary["checks"]> = [];
+  let known = 0, prior = 0;
+  for (const item of checks) {
+    const row = objectPayload(item);
+    if (!row) return undefined;
+    const { open, added, fixed, reopened } = row;
+    if (!count(open) || !count(added) || !count(fixed) || !count(reopened)
+      || known + added > 8 || fixed > prior || reopened > known - prior
+      || open !== prior - fixed + added + reopened
+      || (open === 0) !== (status === "approved" && rows.length === rounds - 1)) return undefined;
+    rows.push({ open, added, fixed, reopened });
+    known += added;
+    prior = open;
+  }
+  return { status, rounds, checks: rows };
+}
+
+function count(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 8;
 }
 
 export function isKnownTelemetryEvent(event: TelemetryEvent): event is KnownTelemetryEvent {
@@ -238,6 +281,7 @@ export function parseTelemetryEvent(value: unknown): TelemetryEvent | undefined 
   if (typeof producerVersion !== "string" || producerVersion.length === 0 || producerVersion.length > 64 || !SAFE_ID.test(producerVersion)) return undefined;
   if (TYPES.has(e.type as KnownTelemetryEventType) && containsNonFinite(e.payload)) return undefined;
   const payload = TYPES.has(e.type as KnownTelemetryEventType) ? projectTelemetryPayload(e.type, e.payload) : {};
+  if (legacy && e.type === "agent.removed") delete payload.review;
   if (TYPES.has(e.type as KnownTelemetryEventType) && !validKnownPayload(e.type, payload)) return undefined;
   return {
     version: TELEMETRY_VERSION,

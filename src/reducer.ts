@@ -1,6 +1,7 @@
 import type {
   AgentDescriptor,
   AgentStatus,
+  ReviewSummary,
   InstanceDescriptor,
   InstanceStatus,
   MessageDescriptor,
@@ -28,6 +29,7 @@ export interface InstanceView extends InstanceDescriptor {
 }
 
 export interface AgentView extends AgentDescriptor {
+  review?: ReviewSummary & { seq: number };
   key: string;
   sessionId: string;
   producerId: string;
@@ -585,6 +587,8 @@ export function reduceTelemetry(state: GraphState, event: TelemetryEvent): Graph
         [key]: {
           ...current,
           ...patch,
+          ...(current.review && ((patch.status !== undefined && patch.status !== current.status) ||
+            (patch.kind !== undefined && patch.kind !== current.kind)) ? { review: undefined } : {}),
           ...(patch.parentId ? { parentKey: entityKey(producerId, event.sessionId, patch.parentId) } : {}),
           updatedAt: event.ts,
           // Reviving an agent retracts its end as well, or the ended-entity cap could evict work
@@ -603,6 +607,7 @@ export function reduceTelemetry(state: GraphState, event: TelemetryEvent): Graph
         [key]: {
           ...current,
           status: event.payload.status ?? (current.status === "failed" ? "failed" : "done"),
+          review: current.kind === "council" && event.payload.review ? { ...event.payload.review, seq: event.seq } : undefined,
           updatedAt: event.ts,
           endedAt: event.ts,
         },

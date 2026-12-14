@@ -20,6 +20,10 @@ async (page) => {
   if ((await route.innerText()) !== "OUT → Alpha") throw new Error("route aliases or direction incorrect");
   await page.getByRole("button", { name: /^instance Alpha,/ }).first().click();
   if (!(await inspector.getByText("OUT → Remote", { exact: true }).isVisible())) throw new Error("exocom alias not shown");
+  await inspector.getByRole("button", { name: /unverified.*async:run-1/i }).click();
+  const review = inspector.getByRole("region", { name: "Critic review" });
+  if (!(await review.getByText("1 open", { exact: true }).isVisible()) ||
+      !(await review.getByText("No valid check for round 2").isVisible())) throw new Error("review history missing or mislabeled");
   const text = await page.locator("body").innerText();
   if (/CANARY|cat \/etc\/shadow/.test(text)) throw new Error("unsafe payload reached DOM");
   await page.getByRole("button", { name: "REVIEW", exact: true }).click();

@@ -1,8 +1,12 @@
 <h1 align="center">pi-persona-flow</h1>
 
 <p align="center">
-  A local control room for Pi instances, workers, tools and message traffic.
+  A read-only local dashboard for Pi instances, workers, tools and message traffic.
 </p>
+
+**This plugin is a viewer, not the `flow` tool.** The subagent workflow runs in
+`pi-persona` with or without this viewer. Replay only redraws recorded events.
+`/dashboard stop` disconnects the viewer for this session; it does not stop any work.
 
 See what reporting Pi sessions are doing, live or in replay. Flow reads lifecycle telemetry
 and draws the topology; it does not infer progress from an agent's prose.
@@ -10,6 +14,11 @@ and draws the topology; it does not infer progress from an agent's prose.
 [pi-persona](https://github.com/AeonDave/pi-persona) is the current rich producer. Flow also
 works with any plugin emitting the vendor-neutral `pi:telemetry` v2 contract. It has no hard
 dependency on pi-persona or [pi-persona-mind](https://github.com/AeonDave/pi-persona-mind).
+
+When a producer reports a critic review, select its instance to see up to five recent
+reviews in the inspector. Select a review to see the execution status, the critic's verdict
+and, if reported, per-round defect counts. A missing check is not a fix. The viewer cannot
+approve, retry or steer a run. It receives no drafts, findings or result links.
 
 ## Install
 

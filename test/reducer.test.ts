@@ -71,6 +71,25 @@ test("agent ids are scoped by Pi session and removed agents remain replayable", 
   assert.ok(state.agents[key]?.endedAt);
 });
 
+test("only terminal council events carry reviews, keyed by stream and cleared on revival", () => {
+  const review = { status: "unverified" as const, rounds: 2, checks: [{ open: 1, added: 1, fixed: 0, reopened: 0 }] };
+  const key = entityKey("pi-persona", "s1", "c");
+  const added = { id: "c", label: "ordinary name", kind: "council", status: "running" };
+  let graph = reduceTelemetry(createGraphState(), event("agent.added", added));
+  graph = reduceTelemetry(graph, event("agent.added", added, { sessionId: "s2" }));
+  const before = graph;
+  graph = reduceTelemetry(graph, event("agent.removed", { id: "c", status: "failed", review }, { seq: 2 }));
+  assert.deepEqual(graph.agents[key]?.review, { ...review, seq: 2 });
+  assert.equal(graph.agents[key]?.status, "failed");
+  assert.equal(graph.agents[entityKey("pi-persona", "s2", "c")]?.review, undefined);
+  assert.equal(before.agents[key]?.review, undefined, "a replay prefix cannot see a later verdict");
+  graph = reduceTelemetry(graph, event("agent.updated", { id: "c", patch: { status: "running" } }, { seq: 3 }));
+  assert.equal(graph.agents[key]?.review, undefined);
+  graph = reduceTelemetry(graph, event("agent.added", { ...added, label: "critic-loop", kind: "subagent" }, { seq: 4 }));
+  graph = reduceTelemetry(graph, event("agent.removed", { id: "c", status: "failed", review }, { seq: 5 }));
+  assert.equal(graph.agents[key]?.review, undefined, "a worker label cannot claim a council review");
+});
+
 test("duplicates are ignored and sequence gaps are recorded", () => {
   let state = createGraphState();
   const first = event("instance.started", instance);

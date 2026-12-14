@@ -20,6 +20,11 @@ const raw: Array<{ producerId: string; producerVersion: string; sessionId: strin
   { producerId: "pi-persona", producerVersion: "1.10.5", sessionId: "alpha", seq: 6, type: "tool.finished", payload: { callId: "call-1", agentId: "scout", name: "bash", status: "done", durationMs: 1200 } },
   { producerId: "pi-persona", producerVersion: "1.16.0", sessionId: "alpha", seq: 7, type: "agent.updated", payload: { id: "scout", patch: { label: "Dewglass", status: "waiting" } } },
   { producerId: "pi-persona", producerVersion: "1.16.0", sessionId: "alpha", seq: 8, type: "message.received", payload: { id: "ask-1", channel: "intercom", from: "scout", to: "supervisor", kind: "decision", status: "delivered", expectsReply: true, size: 24 } },
+  { producerId: "pi-persona", producerVersion: "1.21.2", sessionId: "alpha", seq: 9, type: "agent.added", payload: { id: "async:run-1", label: "critic-loop", kind: "council", status: "running" } },
+  { producerId: "pi-persona", producerVersion: "1.21.2", sessionId: "alpha", seq: 10, type: "agent.removed", payload: {
+    id: "async:run-1", status: "failed", review: { status: "unverified", rounds: 2, draft: "CANARY",
+      checks: [{ open: 1, added: 1, fixed: 0, reopened: 0, ref: "CANARY", draftRef: "CANARY" }] },
+  } },
   // A different plugin, same session id, same seq range: must render as its own stream, not overwrite Alpha.
   { producerId: "other.plugin", producerVersion: "0.3.1", sessionId: "alpha", seq: 1, type: "instance.started", payload: { displayName: "Other plugin", status: "active" } },
   { producerId: "other.plugin", producerVersion: "0.3.1", sessionId: "alpha", seq: 2, type: "agent.added", payload: { id: "worker", label: "Worker", kind: "job", status: "running" } },

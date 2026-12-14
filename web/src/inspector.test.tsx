@@ -32,6 +32,48 @@ const event = (seq: number, sessionId: string, type: string, payload: unknown): 
 } as unknown as TelemetryEvent);
 
 describe("inspector history and replay selection", () => {
+  it("shows a selected stream's recent councils and the last validated round, not a fictional fix", () => {
+    let graph = reduceTelemetry(createGraphState(), event(1, "alpha", "instance.started", { displayName: "A", status: "active" }));
+    const added = { id: "c", label: "critic-loop", kind: "council", status: "running" };
+    graph = reduceTelemetry(graph, event(2, "alpha", "agent.added", added));
+    const prior = graph;
+    graph = reduceTelemetry(graph, event(3, "alpha", "agent.removed", {
+      id: "c", status: "failed", review: { status: "unverified", rounds: 2, checks: [{ open: 1, added: 1, fixed: 0, reopened: 0 }] },
+    }));
+    graph = reduceTelemetry(graph, event(1, "beta", "agent.added", added));
+    graph = reduceTelemetry(graph, event(2, "beta", "agent.removed", {
+      id: "c", status: "done", review: { status: "approved", rounds: 1, checks: [{ open: 0, added: 0, fixed: 0, reopened: 0 }] },
+    }));
+    const content = renderInspector(graph, { type: "instance", key: "pi-persona::alpha" });
+    const row = content.querySelector<HTMLButtonElement>(".review-link");
+    expect(row?.textContent).toContain("unverified");
+    expect(row?.textContent).not.toContain("approved");
+    let selection: EntityId | undefined;
+    const show = (g: typeof graph, selected: EntityId) => act(() => {
+      root!.render(createElement(Inspector, { graph: g, selected, onClose: () => {}, onSelect: e => { selection = e; } }));
+    });
+    show(graph, { type: "instance", key: "pi-persona::alpha" });
+    act(() => { content.querySelector<HTMLButtonElement>(".review-link")!.click(); });
+    expect(selection).toEqual({ type: "agent", key: "pi-persona::alpha::c" });
+    show(graph, selection!);
+    expect(content.textContent).toContain("failed");
+    expect(content.textContent).toContain("unverified");
+    expect(content.textContent).toContain("1 open");
+    expect(content.textContent).toContain("No valid check for round 2");
+    show(prior, selection!);
+    expect(content.textContent).not.toContain("unverified");
+    expect(content.querySelector(".critic-review")).toBeNull();
+  });
+
+  it("does not turn ordinary reviews into zero defects", () => {
+    let graph = reduceTelemetry(createGraphState(), event(1, "alpha", "agent.added", { id: "c", label: "c", kind: "council", status: "running" }));
+    graph = reduceTelemetry(graph, event(2, "alpha", "agent.removed", { id: "c", status: "done", review: { status: "approved", rounds: 2 } }));
+    const content = renderInspector(graph, { type: "agent", key: "pi-persona::alpha::c" });
+    expect(content.textContent).toContain("approved");
+    expect(content.textContent).toContain("2 rounds");
+    expect(content.textContent).not.toMatch(/0 open|No valid check/);
+  });
+
   it("explains when a selected node is absent at the replay position", () => {
     const content = renderInspector(createGraphState(), { type: "agent", key: "pi-persona::alpha::scout" });
 
