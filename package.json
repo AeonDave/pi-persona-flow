@@ -62,13 +62,24 @@
       "optional": true
     }
   },
+  "overrides": {
+    "@earendil-works/pi-coding-agent@1.0.0": {
+      "cross-spawn": "7.1.2",
+      "minimatch": "11.0.10",
+      "semver": "7.8.6",
+      "undici": "8.14.1"
+    },
+    "@earendil-works/pi-mcp@1.0.1": {
+      "cross-spawn": "7.1.2"
+    }
+  },
   "devDependencies": {
     "@earendil-works/pi-ai": "1.0.0",
     "@earendil-works/pi-agent-core": "1.0.0",
     "@earendil-works/pi-coding-agent": "1.0.0",
     "@earendil-works/pi-tui": "1.0.0",
-    "@types/node": "^22.0.0",
-    "tsx": "^4.19.0",
+    "@types/node": "^22.20.8",
+    "tsx": "^4.23.16",
     "typescript": "^7.0.2"
   },
   "pi": {

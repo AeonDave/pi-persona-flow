@@ -1,4 +1,4 @@
-import { TELEMETRY_VERSION, type TelemetryEvent } from "../shared/protocol.ts";
+import { isKnownTelemetryEvent, TELEMETRY_VERSION, type TelemetryEvent } from "../shared/protocol.ts";
 import { createGraphState, entityKey, markStale, reduceTelemetry, type GraphState } from "./reducer.ts";
 
 export const DEFAULT_DELTA_LIMIT = 2_000;
@@ -194,14 +194,18 @@ export class EventStore {
     return delta;
   }
 
+  /** Read the sequence watermark without cloning or aging the graph. */
+  lastSequence(event: TelemetryEvent): number {
+    return this.state.lastSeq[entityKey(event.producerId, event.sessionId)] ?? 0;
+  }
+
   /** Apply one validated event. Duplicate event ids are ignored without consuming a cursor. */
   append(event: TelemetryEvent): number | undefined {
-    const sequenceKey = entityKey(event.producerId, event.sessionId);
-    if (event.seq <= (this.state.lastSeq[sequenceKey] ?? 0)) return undefined;
+    if (event.seq <= this.lastSequence(event)) return undefined;
     const dedupeKey = `${event.producerId}\u0000${event.sessionId}\u0000${event.id}`;
     if (this.eventIds.has(dedupeKey)) return undefined;
     const safeEvent = structuredClone(event);
-    if (!KNOWN_EVENT_TYPES.has(safeEvent.type)) safeEvent.payload = {};
+    if (!isKnownTelemetryEvent(safeEvent)) safeEvent.payload = {};
     const nextState = reduceTelemetry(this.state, safeEvent);
     this.state = nextState;
     this.eventIds.add(dedupeKey);
@@ -214,5 +218,3 @@ export class EventStore {
     return this.publish(safeEvent).cursor;
   }
 }
-
-const KNOWN_EVENT_TYPES = new Set(["instance.started", "instance.updated", "instance.heartbeat", "instance.stopped", "agent.added", "agent.updated", "agent.removed", "agent.cleared", "tool.started", "tool.finished", "message.sent", "message.received", "message.replied", "peers.snapshot"]);

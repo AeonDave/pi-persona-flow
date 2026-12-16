@@ -68,6 +68,8 @@ export interface FlowServer {
   close(): Promise<void>;
 }
 
+interface ViewerStream { source: SnapshotSource; cleanup: () => void }
+
 type SnapshotSource = Pick<EventStore, "snapshot" | "backlog" | "subscribe" | "sweepStale" | "cursor">;
 
 const sourceDir = path.dirname(fileURLToPath(import.meta.url));
@@ -107,9 +109,15 @@ export function startServer(
   }
   const staticDir = options.staticDir ?? DEFAULT_STATIC_DIRS.find((dir) => fs.existsSync(dir)) ?? DEFAULT_STATIC_DIRS[0]!;
   const token = options.token ?? createDashboardToken();
-  // Cursors describe this server's ingestion order, never the next daemon's. This public
-  // generation is independent of private control identities and credentials.
-  const streamEpoch = options.serviceId ? crypto.randomUUID() : undefined;
+  // Cursors belong to a store, not merely a daemon. An evicted workspace can
+  // return under the same ID with a completely different sequence of events.
+  const epochs = new WeakMap<SnapshotSource, string>();
+  function epoch(source: SnapshotSource): string | undefined {
+    if (!options.serviceId) return undefined;
+    const value = epochs.get(source) ?? crypto.randomUUID();
+    epochs.set(source, value);
+    return value;
+  }
   const heartbeatMs = options.heartbeatMs ?? 15_000;
   const staleSweepMs = options.staleSweepMs ?? heartbeatMs;
   const maxStreamBufferBytes = options.maxStreamBufferBytes ?? MAX_STREAM_BUFFER_BYTES;
@@ -120,7 +128,7 @@ export function startServer(
   if (!Number.isFinite(maxStreamBufferBytes) || maxStreamBufferBytes < 1) throw new RangeError("maxStreamBufferBytes must be positive");
   if (!Number.isSafeInteger(maxStreamClients) || maxStreamClients < 1) throw new RangeError("maxStreamClients must be positive");
 
-  const clients = new Map<http.ServerResponse, () => void>();
+  const clients = new Map<http.ServerResponse, ViewerStream>();
   let closed = false;
   let closePromise: Promise<void> | undefined;
   // Named per port at listen time. A cookie cannot be port-scoped over http, so a shared name would
@@ -150,13 +158,13 @@ export function startServer(
       }
       if (pathname === "/api/snapshot") {
         const source = resolveWorkspace(requestUrl, workspaceSource);
-        return source ? sendJson(res, snapshotFrame(source.snapshot(), streamEpoch)) : send(res, 404, "Unknown Workspace", "text/plain; charset=utf-8");
+        return source ? sendJson(res, snapshotFrame(source.snapshot(), epoch(source))) : send(res, 404, "Unknown Workspace", "text/plain; charset=utf-8");
       }
       if (pathname === "/api/stream") {
         const source = resolveWorkspace(requestUrl, workspaceSource);
         if (!source) return send(res, 404, "Unknown Workspace", "text/plain; charset=utf-8");
         if (clients.size >= maxStreamClients) return send(res, 503, "Too Many Streams", "text/plain; charset=utf-8");
-        return openStream(req, res, source, clients, requestUrl, heartbeatMs, maxStreamBufferBytes, streamEpoch);
+        return openStream(req, res, source, clients, requestUrl, heartbeatMs, maxStreamBufferBytes, epoch(source));
       }
       return send(res, 404, "Not Found", "text/plain; charset=utf-8");
     }
@@ -185,6 +193,13 @@ export function startServer(
       // screen. Unref'd so the host process can still exit while a session is idle.
       const sweep = setInterval(() => { if (!closed) workspaceSource.sweepStale(); }, staleSweepMs);
       sweep.unref?.();
+      const unsubscribe = workspaceSource.onEvict?.(store => {
+        for (const [response, stream] of clients) {
+          if (stream.source !== store) continue;
+          stream.cleanup();
+          response.end();
+        }
+      });
       const flow: FlowServer = {
         port,
         token,
@@ -202,7 +217,8 @@ export function startServer(
           // heartbeat left the interval armed against a finished stream, and the next tick's write
           // raised ERR_STREAM_WRITE_AFTER_END on a response with no `error` listener — an uncaught
           // exception that took the host Pi session down with the dashboard.
-          for (const [client, cleanup] of [...clients]) {
+          unsubscribe?.();
+          for (const [client, { cleanup }] of [...clients]) {
             cleanup();
             client.end();
           }
@@ -410,7 +426,7 @@ function openStream(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   source: SnapshotSource,
-  clients: Map<http.ServerResponse, () => void>,
+  clients: Map<http.ServerResponse, ViewerStream>,
   url: URL,
   heartbeatMs: number,
   maxBufferBytes: number,
@@ -469,7 +485,7 @@ function openStream(
     write(`id: ${eventId(delta.cursor)}\nevent: telemetry\ndata: ${JSON.stringify(delta)}\n\n`);
   };
   unsubscribe = source.subscribe((delta, snapshot) => sendDelta(delta, snapshot));
-  clients.set(res, cleanup);
+  clients.set(res, { source, cleanup });
   const lastHeader = req.headers["last-event-id"];
   let rawCursor = (typeof lastHeader === "string" ? lastHeader : url.searchParams.get("after") ?? url.searchParams.get("lastEventId")) ?? "";
   if (streamEpoch) {

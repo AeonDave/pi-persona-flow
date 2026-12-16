@@ -16,7 +16,7 @@ const raw: Array<{ producerId: string; producerVersion: string; sessionId: strin
   { producerId: "pi-persona", producerVersion: "1.10.5", sessionId: "alpha", seq: 2, type: "agent.added", payload: { id: "scout", label: "Scout", kind: "subagent", status: "running", task: "Authorization: Bearer sk-live-CANARY", detail: "cat /etc/shadow" } },
   { producerId: "pi-persona", producerVersion: "1.10.5", sessionId: "alpha", seq: 3, type: "tool.started", payload: { callId: "call-1", agentId: "scout", name: "bash", status: "running" } },
   { producerId: "pi-persona", producerVersion: "1.10.5", sessionId: "alpha", seq: 4, type: "peers.snapshot", payload: { peers: [{ sessionId: "peer-1", displayName: "Remote", persona: "reviewer", model: "fixture/model", contextPercent: 12, status: "online", sent: 2, received: 3, color: "#f083d7" }] } },
-  { producerId: "pi-persona", producerVersion: "1.10.5", sessionId: "alpha", seq: 5, type: "message.sent", payload: { id: "message-1", channel: "exocom", from: "alpha", to: "peer-1", kind: "status", status: "delivered", expectsReply: false, size: 12 } },
+  { producerId: "pi-persona", producerVersion: "1.10.5", sessionId: "alpha", seq: 5, type: "message.sent", payload: { id: "message-1", wireId: "wire-1", channel: "exocom", from: "alpha", to: "peer-1", kind: "status", status: "delivered", expectsReply: false, size: 12 } },
   { producerId: "pi-persona", producerVersion: "1.10.5", sessionId: "alpha", seq: 6, type: "tool.finished", payload: { callId: "call-1", agentId: "scout", name: "bash", status: "done", durationMs: 1200 } },
   { producerId: "pi-persona", producerVersion: "1.16.0", sessionId: "alpha", seq: 7, type: "agent.updated", payload: { id: "scout", patch: { label: "Dewglass", status: "waiting" } } },
   { producerId: "pi-persona", producerVersion: "1.16.0", sessionId: "alpha", seq: 8, type: "message.received", payload: { id: "ask-1", channel: "intercom", from: "scout", to: "supervisor", kind: "decision", status: "delivered", expectsReply: true, size: 24 } },
@@ -54,6 +54,21 @@ for (let index = 2; index <= 10; index += 1) {
   }
 }
 
+const observer = { producerId: "pi-persona-flow", producerVersion: "0.3.2", sessionId: "3fc7824a-ebf8-45e3-bf31-b632016ac80e" };
+raw.push(
+  { ...observer, seq: 1, type: "flow.usage", payload: { piSessionId: "alpha", source: "assistant", input: 2234, output: 831, cacheRead: 12000, cacheWrite: 500, costUsd: .0673, extra: "CANARY" } },
+  { ...observer, seq: 2, type: "flow.usage", payload: { piSessionId: "alpha", source: "toolResult", input: 654, output: 50, cacheRead: 0, cacheWrite: 0 } },
+  { ...observer, seq: 3, type: "flow.job", payload: { piSessionId: "alpha", tool: "timer", id: "timer-2", deadline: ts + 120000, label: "CANARY" } },
+);
+const alpha = { producerId: "pi-persona", producerVersion: "2.0.0", sessionId: "alpha" };
+for (const [i, name] of ["script", "timer", "monitor"].entries()) {
+  const call = { name, agentId: "supervisor", callId: `wake-${name}` };
+  raw.push({ ...alpha, seq: 11 + i * 2, type: "tool.started", payload: { ...call, status: "running" } },
+    { ...alpha, seq: 12 + i * 2, type: "tool.finished", payload: { ...call, status: "done", durationMs: 21 + i } });
+}
+raw.push({ ...alpha, seq: 17, type: "message.received", payload: { id: "transport-1", channel: "exocom", from: "peer-1", to: "alpha",
+  kind: "reply", status: "delivered", expectsReply: false, size: 18, replyTo: "wire-1" } });
+
 let rejected = 0;
 for (const event of raw) {
   const parsed = parseTelemetryEvent({ ...event, version: TELEMETRY_VERSION, id: `${event.producerId}:${event.sessionId}:${event.seq}`, ts, workspaceId });
@@ -67,6 +82,7 @@ console.log(JSON.stringify({ url: server.url, port: server.port, token: server.t
 // Keep the acceptance fixture live while inspecting it, without generating a continuous UI stream.
 const streams = new Map<string, { producerId: string; sessionId: string; seq: number }>();
 for (const event of raw) {
+  if (event.producerId === observer.producerId) continue;
   const key = JSON.stringify([event.producerId, event.sessionId]);
   const previous = streams.get(key);
   if (!previous || event.seq > previous.seq) streams.set(key, { producerId: event.producerId, sessionId: event.sessionId, seq: event.seq });
@@ -82,6 +98,10 @@ const heartbeat = setInterval(() => {
   }
 }, 30_000);
 const shutdown = async () => { clearInterval(heartbeat); await server.close(); };
+if (!process.stdin.isTTY) process.stdin.once("data", data => {
+  process.stdin.pause();
+  if (String(data).trim() === "stop") void shutdown();
+});
 process.once("SIGINT", () => void shutdown());
 process.once("SIGTERM", () => void shutdown());
 setTimeout(() => void shutdown(), 600_000).unref();

@@ -41,6 +41,19 @@ async (page) => {
   await lastWorker.scrollIntoViewIfNeeded();
   await lastWorker.click();
   await inspector.getByRole("heading", { name: "Worker 10", exact: true }).waitFor();
+  await inspector.getByRole("button", { name: "Close inspector" }).click();
+  await page.getByRole("button", { name: "Toggle filters" }).click();
+  const search = page.getByRole("searchbox", { name: "Find a session, agent or tool" });
+  await search.fill("Dewglass");
+  await search.press("Enter");
+  await inspector.getByRole("heading", { name: "Dewglass", exact: true }).waitFor();
+  if (await page.locator(".rail").isVisible()) throw new Error("mobile filter drawer covered the selected node");
+  const surface = await page.evaluate(() => {
+    const view = document.querySelector(".graph-viewport");
+    const canvas = view.querySelector("canvas");
+    return [view.clientHeight, canvas.height / devicePixelRatio, view.scrollHeight];
+  });
+  if (Math.abs(surface[0] - surface[1]) > 1 || surface[2] <= surface[0]) throw new Error("canvas backing memory is not bounded by the viewport");
   const screenshot = await page.screenshot({ path: "test-results/flow-many-mobile.png", fullPage: true });
   if (!screenshot.byteLength) throw new Error("mobile screenshot is empty");
   await page.setViewportSize({ width: 1440, height: 900 });

@@ -1,6 +1,5 @@
 import * as path from "node:path";
 
-import { parseTelemetryEvent, type TelemetryEvent } from "../../shared/protocol.ts";
 import type { WorkspaceCatalog, WorkspaceRegistration, WorkspaceSummary } from "../../shared/workspaces.ts";
 import { EventStore } from "../event-store.ts";
 import { TelemetryTailer, workspaceHash } from "../tailer.ts";
@@ -9,6 +8,7 @@ export interface WorkspaceSource {
   catalog(): WorkspaceCatalog;
   resolve(workspaceId?: string): EventStore | undefined;
   sweepStale(): number;
+  onEvict?(listener: (store: EventStore) => void): () => void;
 }
 
 export interface WorkspaceRegistryOptions {
@@ -51,6 +51,7 @@ interface WorkspaceState {
 export class WorkspaceRegistry implements WorkspaceSource {
   private readonly workspaces = new Map<string, WorkspaceState>();
   private readonly clients = new Map<string, ClientLease>();
+  private readonly evictionListeners = new Set<(store: EventStore) => void>();
   private readonly agentDir: string;
   private readonly leaseMs: number;
   private readonly maxClients: number;
@@ -73,6 +74,11 @@ export class WorkspaceRegistry implements WorkspaceSource {
     this.now = options.now ?? Date.now;
     this.isPidAlive = options.isPidAlive ?? processIsAlive;
     this.onClientCountChanged = options.onClientCountChanged;
+  }
+
+  onEvict(listener: (store: EventStore) => void): () => void {
+    this.evictionListeners.add(listener);
+    return () => this.evictionListeners.delete(listener);
   }
 
   get clientCount(): number {
@@ -157,14 +163,11 @@ export class WorkspaceRegistry implements WorkspaceSource {
     let accepted = 0;
     let rejected = 0;
     for (const value of events) {
-      // Import on demand so the protocol parser remains the sole authority for both bus and file data.
-      const event = parseEvent(value);
-      if (!event || event.workspaceId !== workspace.id) {
-        rejected += 1;
-        continue;
-      }
-      if (workspace.store.append(event) === undefined) rejected += 1;
-      else accepted += 1;
+      const result = workspace.tailer.ingest(value);
+      // Immutable IDs make retrying the whole batch safe, including the accepted prefix.
+      if (result === "overloaded") throw new WorkspaceRegistryError(503, "Workspace telemetry catch-up buffer is full");
+      if (result) accepted += 1;
+      else rejected += 1;
     }
     return { accepted, rejected };
   }
@@ -235,6 +238,7 @@ export class WorkspaceRegistry implements WorkspaceSource {
     if (!inactive) throw new WorkspaceRegistryError(503, "maximum active workspace limit reached");
     inactive.tailer.stop();
     this.workspaces.delete(inactive.id);
+    for (const listener of this.evictionListeners) listener(inactive.store);
     if (this.defaultWorkspaceId === inactive.id) this.defaultWorkspaceId = undefined;
   }
 
@@ -312,8 +316,4 @@ function processIsAlive(pid: number): boolean {
   } catch (error) {
     return (error as NodeJS.ErrnoException).code !== "ESRCH";
   }
-}
-
-function parseEvent(value: unknown): TelemetryEvent | undefined {
-  return parseTelemetryEvent(value);
 }

@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Add directed, selectable communication context, execution traces, searchable message
+  routes and Pi usage by session/source. Show job receipts separately from call status.
+  Only bounded, structured observations enter the viewer; no session-file backfill.
+- Override the development host's semver pin for GHSA-rfgr-cjwv-66j6.
+
+- Redesign the read-only dashboard with searchable sessions, a scoped attention list,
+  responsive navigation and a keyboard-accessible graph. Paint only the visible connectors.
+- Review stopped sessions, step between events and flag incomplete history. Keep replay
+  isolated from future events and browser workspace changes. Unknown context is not zero.
+- Scope peer identity to its producer. Avoid mistaking tool IDs for traffic endpoints.
+- Honor the explicit Pi profile and open the current workspace from `/dashboard`.
+  Close streams on workspace eviction, invalidate stale cursors and protect unread log
+  history from out-of-order bus delivery during startup.
+- Refresh the web toolchain and scoped development dependencies. Keep Pi 1.0 SDK coverage
+  and separately qualify Pi 1.10.0, including an optional real producer fixture.
+
 - Display producer-reported critic outcomes and optional per-round counts in the existing
   node inspector. Replay follows the selected position. No workflow commands or execution.
 

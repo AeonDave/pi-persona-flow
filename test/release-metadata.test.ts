@@ -31,5 +31,7 @@ test("CI covers all desktop platforms with audit, backend, frontend and build ga
 	assert.match(workflow, /permissions:\s*\n\s+contents: read/);
   assert.match(workflow, /persist-credentials: false/);
   assert.match(workflow, /node-version: 22\.19\.0/);
+  assert.match(workflow, /@earendil-works\/pi-coding-agent@1\.10\.0/);
+  assert.match(workflow, /node --import tsx scripts\/qualify-host\.mjs/);
 	for (const command of ["npm audit --audit-level=low", "npm --prefix web audit --audit-level=low", "npm run typecheck:all", "npm run test:all", "npm run build"]) assert.ok(workflow.includes(command));
 });

@@ -3,7 +3,9 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { TelemetryEvent } from "../../shared/protocol";
 import { createGraphState, fallbackInstance, reduceTelemetry } from "../../src/reducer";
-import App, { agentElapsed, agentTitle, canvasSurfaceSize, computeLayout, connectionPresentation, displayAgentStatus, distinctPeers, formatElapsed, inFlightTraffic, instanceCanvasCaption, instanceOptionLabel, messageRoute, messageRouteIds, messagesForSelection, modelLabel, rankCanvasTools, shouldAnimateTraffic, siblingColumns, toolOwnerKey, toolsForSelection, workspaceOptionLabel } from "./App";
+import App from "./App";
+import { canvasSurfaceSize, computeLayout, siblingColumns } from "./layout";
+import { agentElapsed, agentTitle, connectionPresentation, displayAgentStatus, distinctPeers, formatElapsed, inFlightTraffic, instanceCanvasCaption, instanceOptionLabel, messageRoute, messageRouteIds, messagesForSelection, modelLabel, rankCanvasTools, shouldAnimateTraffic, toolOwnerKey, toolsForSelection, workspaceOptionLabel } from "./presentation";
 import { livePresence } from "./state";
 
 const instance = (seq: number, type: "instance.started" | "agent.added", payload: TelemetryEvent["payload"]): TelemetryEvent => ({
@@ -67,6 +69,20 @@ describe("control-room layout", () => {
       if (previousDevicePixelRatio) Object.defineProperty(globalThis, "devicePixelRatio", previousDevicePixelRatio);
       else Reflect.deleteProperty(globalThis, "devicePixelRatio");
     }
+  });
+
+  it("keeps the session layout linear in tool owners, not sessions times all tools", () => {
+    let graph = runningAgentGraph();
+    for (let i = 0; i < 10; i++) {
+      graph = reduceTelemetry(graph, durationEvent("producer-" + i, 1, 2000, "tool.started", {
+        callId: "read", agentId: "main", name: "read", status: "running",
+      }));
+    }
+    let iterations = 0;
+    graph.tools = new Proxy(graph.tools, { ownKeys: tools => { iterations++; return Reflect.ownKeys(tools); } });
+    const layout = computeLayout(graph, 1000, 500);
+    expect(layout.rects.filter(rect => rect.entity.type === "tool")).toHaveLength(10);
+    expect(iterations).toBe(1);
   });
 
   it("renders presence-only exocom peers as selectable external nodes", () => {
@@ -163,6 +179,35 @@ describe("control-room layout", () => {
     expect(connectionPresentation("live")).toEqual({ label: "LIVE", className: "connection-live", dotClassName: "status-live" });
     expect(connectionPresentation("connecting")).toEqual({ label: "CONNECTING", className: "connection-connecting", dotClassName: "status-connecting" });
     expect(connectionPresentation("offline")).toEqual({ label: "OFFLINE", className: "connection-offline", dotClassName: "status-offline" });
+  });
+
+  it("stacks independent sessions at phone widths rather than shrinking nodes beyond their contents", () => {
+    const graph = runningAgentGraph();
+    graph.instances["other::two"] = fallbackInstance("other", "two", 2000);
+    const layout = computeLayout(graph, 340, 420);
+    const roots = layout.rects.filter(rect => rect.entity.type === "instance");
+    expect(roots).toHaveLength(2);
+    expect(roots.every(rect => rect.width >= 240)).toBe(true);
+    expect(roots[1]!.y).toBeGreaterThan(roots[0]!.y);
+  });
+
+  it("can reconstruct a stopped session in review without showing it as live", () => {
+    const graph = reduceTelemetry(runningAgentGraph(), durationEvent("pi-persona", 3, 3000, "instance.stopped", { reason: "quit" }));
+    expect(computeLayout(graph, 900, 600).rects).toHaveLength(0);
+    const review = computeLayout(graph, 900, 600, true);
+    expect(review.rects.some(rect => rect.entity.type === "instance" && rect.status === "stopped")).toBe(true);
+    expect(review.rects.some(rect => rect.entity.type === "agent")).toBe(true);
+  });
+
+  it("does not collapse external peer ids from different producers", () => {
+    let graph = createGraphState();
+    for (const id of ["one", "two"]) {
+      graph = reduceTelemetry(graph, durationEvent(id, 1, 1000, "peers.snapshot", {
+        peers: [{ sessionId: "same", displayName: "Peer", persona: "dev", model: "m", contextPercent: 1, status: "online", sent: 0, received: 0 }],
+      }));
+    }
+    expect(distinctPeers(graph)).toBe(2);
+    expect(computeLayout(graph, 1200, 900).rects.filter(rect => rect.entity.type === "peer")).toHaveLength(2);
   });
 
   it("keeps instance and nested agent placement deterministic", () => {
@@ -314,8 +359,8 @@ describe("control-room layout", () => {
     expect(inFlightTraffic("replied")).toBe(false);
     expect(inFlightTraffic("failed")).toBe(false);
     expect(inFlightTraffic("rejected")).toBe(false);
-    expect(shouldAnimateTraffic("queued", false)).toBe(true);
-    expect(shouldAnimateTraffic("queued", true)).toBe(false);
+    expect(shouldAnimateTraffic(inFlightTraffic("queued"), false)).toBe(true);
+    expect(shouldAnimateTraffic(inFlightTraffic("queued"), true)).toBe(false);
 
     let graph = createGraphState();
     const started = (session: string, name: string) => ({
@@ -418,6 +463,17 @@ describe("control-room layout", () => {
       : { callId, agentId, name, status, durationMs: durationMs ?? 10 },
   } as unknown as TelemetryEvent);
 
+  it("keeps an unresolved tool on its stream without treating it as the supervisor's call", () => {
+    let graph = runningAgentGraph();
+    graph = reduceTelemetry(graph, toolCall(3, "missing-a", "unknown", "grep", "running"));
+    graph = reduceTelemetry(graph, toolCall(4, "supervisor-call", "supervisor", "read", "running"));
+    const siblingCalls = toolsForSelection(graph, { type: "tool", key: "pi-persona::alpha::missing-a" });
+    expect(siblingCalls.map(tool => tool.callId)).toEqual(["missing-a"]);
+    const rects = computeLayout(graph, 800, 600).rects;
+    expect(rects.find(rect => rect.entity.key.endsWith("missing-a"))?.detail).toContain("unknown");
+    expect(rects.find(rect => rect.entity.type === "instance")?.detail).toContain("1 unresolved");
+  });
+
   it("canvas chips are live and failed calls only, capped at three", () => {
     let graph = createGraphState();
     graph = reduceTelemetry(graph, instance(1, "instance.started", {
@@ -455,7 +511,7 @@ describe("control-room layout", () => {
     expect(rankCanvasTools(Object.values(graph.tools)).visible[0]?.name).toBe("grep");
   });
 
-  it("pins tools with no agent card onto the instance — that is the main Pi", () => {
+  it("places unresolved tool chips under the stream without inventing an agent card", () => {
     let graph = createGraphState();
     graph = reduceTelemetry(graph, instance(1, "instance.started", {
       displayName: "you", persona: "elite", model: "kimi-k3", status: "active", pid: 1, contextPercent: 6, exocomEnabled: true,

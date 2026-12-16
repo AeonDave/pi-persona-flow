@@ -14,6 +14,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
+import { EventStore } from "../src/event-store.ts";
 import { isKnownTelemetryEvent, parseTelemetryEvent, sanitizeTelemetryPayload, type TelemetryEvent } from "../shared/protocol.ts";
 
 // --- shared conformance corpus: byte-identical in both repos, change both or neither -------------
@@ -215,11 +216,22 @@ test("the corpus covers every known event type", () => {
 
 // --- end of the shared block; everything below is consumer-local ---------------------------------
 
-test("the known-event-type set is identical in protocol.ts and event-store.ts", () => {
+test("the store preserves every known projection and blanks unknown payloads on both delivery paths", () => {
   const parserTypes = setLiteral("../shared/protocol.ts", "const TYPES = new Set");
-  const storeTypes = setLiteral("../src/event-store.ts", "const KNOWN_EVENT_TYPES = new Set");
   assert.deepEqual(parserTypes, [...KNOWN_TYPES].sort(), "shared/protocol.ts drifted from the shared corpus");
-  assert.deepEqual(storeTypes, parserTypes, "EventStore.append blanks the payload of every type it does not know, so a type added to protocol.ts alone is silently zeroed on ingest");
+  const seen = new Set<string>();
+  for (const { name, input, accept } of CORPUS) {
+    if (accept === undefined) continue;
+    const parsed = parseTelemetryEvent(input);
+    assert.ok(parsed, name);
+    if (isKnownTelemetryEvent(parsed)) seen.add(parsed.type);
+    else parsed.payload = { unregistered: "SECRET-CANARY" }; // exercise the store independently of parser scrubbing
+    const store = new EventStore();
+    assert.equal(store.append(parsed), 1, name);
+    assert.deepEqual(store.snapshot().state.events[0]?.payload, accept, name);
+    assert.deepEqual(store.backlog(0)?.[0]?.event.payload, accept, name);
+  }
+  assert.deepEqual([...seen].sort(), parserTypes, "exercise an accepted event for every known type");
 });
 
 /** The shared block IS the parity mechanism, so something has to enforce that the two copies stay

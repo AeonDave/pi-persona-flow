@@ -4,7 +4,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import type { TelemetryEvent } from "../../shared/protocol";
 import { createGraphState, reduceTelemetry } from "../../src/reducer";
-import { Inspector, type EntityId } from "./App";
+import { Inspector } from "./Inspector";
+import { findNodes } from "./Navigator";
+import type { EntityId } from "./presentation";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -72,6 +74,51 @@ describe("inspector history and replay selection", () => {
     expect(content.textContent).toContain("approved");
     expect(content.textContent).toContain("2 rounds");
     expect(content.textContent).not.toMatch(/0 open|No valid check/);
+  });
+
+  it("does not attach messages to a tool with a colliding endpoint id", () => {
+    let graph = reduceTelemetry(createGraphState(), event(1, "alpha", "tool.started", { callId: "same", agentId: "main", name: "read", status: "running" }));
+    graph = reduceTelemetry(graph, event(2, "alpha", "message.sent", { id: "msg", channel: "intercom", from: "same", to: "other", kind: "status", status: "delivered", size: 33 }));
+    const content = renderInspector(graph, { type: "tool", key: "pi-persona::alpha::same" });
+    expect(content.querySelector(".traffic-row")).toBeNull();
+  });
+
+  it("finds workers by alias, model or stable id and keeps duplicate names distinct", () => {
+    let graph = createGraphState();
+    for (const session of ["east", "west"]) {
+      graph = reduceTelemetry(graph, event(1, session, "agent.added", {
+        id: "async:run-2", label: "Meridian", model: "fixture/pearl", kind: "subagent", status: "running",
+      }));
+    }
+    const aliases = findNodes(graph, "MERIdian");
+    expect(aliases.map(row => row.entity.key)).toEqual(["pi-persona::east::async%3Arun-2", "pi-persona::west::async%3Arun-2"]);
+    expect(findNodes(graph, "pearl")).toEqual(aliases);
+    expect(findNodes(graph, "async:run-2")).toEqual(aliases);
+    expect(findNodes(graph, "unknown")).toEqual([]);
+  });
+
+  it("shows a real zero context reading, not an invented one, and exposes the raw model", () => {
+    const graph = reduceTelemetry(createGraphState(), event(1, "alpha", "instance.started", {
+      displayName: "A", status: "active", model: "openrouter/provider/name:free",
+    }));
+    const selected = { type: "instance" as const, key: "pi-persona::alpha" };
+    const content = renderInspector(graph, selected);
+    expect(content.querySelector(".context-meter")).toBeNull();
+    expect(content.textContent).toContain("openrouter/provider/name:free");
+    const updated = reduceTelemetry(graph, event(2, "alpha", "instance.heartbeat", { contextPercent: 0 }));
+    act(() => { root!.render(createElement(Inspector, { graph: updated, selected, onClose: () => {}, onSelect: () => {} })); });
+    expect(content.querySelector(".context-meter")?.textContent).toContain("0%");
+  });
+
+  it("distinguishes live eviction from a node missing at a historical position", () => {
+    const target = { type: "agent", key: "pi-persona::alpha::worker" } as const;
+    const content = renderInspector(createGraphState(), target);
+    act(() => { root!.render(createElement(Inspector, {
+      graph: createGraphState(), selected: target, live: true, onClose: () => {}, onSelect: () => {},
+    })); });
+    expect(content.textContent).not.toContain("replay position");
+    expect(content.textContent).toContain("Node unavailable");
+    expect(content.textContent).toContain("no longer available");
   });
 
   it("explains when a selected node is absent at the replay position", () => {

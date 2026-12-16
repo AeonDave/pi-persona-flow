@@ -1,10 +1,12 @@
 import { getAgentDir, VERSION, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { spawn } from "node:child_process";
-import { LEGACY_TELEMETRY_EVENT_NAME, parseTelemetryEvent, TELEMETRY_EVENT_NAME } from "../shared/protocol.ts";
+import { resolve } from "node:path";
+import { FLOW_PRODUCER_ID, LEGACY_TELEMETRY_EVENT_NAME, parseTelemetryEvent, TELEMETRY_EVENT_NAME, type TelemetryEvent } from "../shared/protocol.ts";
 import { connectFlowService } from "./service/client.ts";
 import { workspaceHash } from "./tailer.ts";
 import { isSupportedPiVersion, MIN_PI_VERSION } from "./pi-compat.ts";
 import { FLOW_SETTINGS_CHANNEL, readFlowSettings } from "./settings.ts";
+import { createMessageObserver } from "./usage.ts";
 
 type Connection = Awaited<ReturnType<typeof connectFlowService>>;
 export interface FlowExtensionOptions {
@@ -20,7 +22,9 @@ export default function piPersonaFlow(pi: ExtensionAPI): void { createExtension(
 export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions = {}): void {
   if (!isSupportedPiVersion(VERSION)) throw new Error(`pi-persona-flow requires Pi ${MIN_PI_VERSION}+ (found ${VERSION}).`);
   if (process.env.PI_PERSONA_LEG === "1" || process.env.PI_PERSONA_CHILD === "1") return;
-  const agentDir = process.env.PI_AGENT_DIR || getAgentDir();
+  // Match the producer: --agent-dir sets PI_CODING_AGENT_DIR. A stale
+  // PI_AGENT_DIR alias must not attach this session to a different profile.
+  const agentDir = resolve(process.env.PI_CODING_AGENT_DIR ? getAgentDir() : process.env.PI_AGENT_DIR || getAgentDir());
   const settingsWarnings: string[] = [];
   const flowSettings = readFlowSettings(agentDir, process.env, settingsWarnings);
   const connect = options.connect ?? connectFlowService;
@@ -29,7 +33,10 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
   const retryMs = options.retryMs ?? 1_000;
   type Attachment = {
     ctx: ExtensionContext;
+    cwd: string;
     workspaceId: string;
+    piSessionId: string;
+    observeMessage: ReturnType<typeof createMessageObserver>;
     controller: AbortController;
     closed: boolean;
     healthy: boolean;
@@ -43,7 +50,7 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
     publishing: boolean;
     inFlight: number;
     delivery?: Promise<void>;
-    queue: unknown[];
+    queue: TelemetryEvent[];
     bytes: number;
     unsubscribe: Array<() => void>;
     diagnostics: Set<string>;
@@ -151,18 +158,22 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
     a.delivery = delivery;
     await delivery;
   }
+  function enqueue(a: Attachment, event: TelemetryEvent): void {
+    if (a.closed || active !== a || event.workspaceId !== a.workspaceId) return;
+    const bytes = Buffer.byteLength(JSON.stringify(event), "utf8");
+    if (a.queue.length + a.inFlight >= 256 || a.bytes + bytes > 1_048_576) {
+      warn(a, "overload", "live telemetry queue is full; excess live events were dropped. File-backed history remains available.");
+      return;
+    }
+    a.queue.push(event); a.bytes += bytes;
+    scheduleFlush(a);
+  }
   function subscribe(a: Attachment): void {
     const ingest = (value: unknown): void => {
       if (a.closed || active !== a) return;
       const parsed = parseTelemetryEvent(value);
-      if (!parsed || parsed.workspaceId !== a.workspaceId) return;
-      const bytes = Buffer.byteLength(JSON.stringify(parsed), "utf8");
-      if (a.queue.length + a.inFlight >= 256 || a.bytes + bytes > 1_048_576) {
-        warn(a, "overload", "live telemetry queue is full; excess bus events were dropped. File-backed history remains available.");
-        return;
-      }
-      a.queue.push(parsed); a.bytes += bytes;
-      scheduleFlush(a);
+      // Private Flow observations come from this attachment, not the public bus.
+      if (parsed && parsed.producerId !== FLOW_PRODUCER_ID) enqueue(a, parsed);
     };
     a.unsubscribe.push(pi.events.on(TELEMETRY_EVENT_NAME, ingest), pi.events.on(LEGACY_TELEMETRY_EVENT_NAME, ingest));
   }
@@ -199,8 +210,12 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
   }
   function attach(ctx: ExtensionContext): Promise<Connection | undefined> {
     if (active && !active.closed) return open(active);
+    const cwd = ctx.cwd;
+    const workspaceId = workspaceHash(cwd);
+    const piSessionId = ctx.sessionManager.getSessionId();
     const a: Attachment = {
-      ctx, workspaceId: workspaceHash(ctx.cwd), controller: new AbortController(), closed: false,
+      ctx, cwd, workspaceId, piSessionId, observeMessage: createMessageObserver(piSessionId, workspaceId),
+      controller: new AbortController(), closed: false,
       healthy: false, publishing: false, inFlight: 0, queue: [], bytes: 0, retryDelay: retryMs,
       unsubscribe: [], diagnostics: new Set(),
     };
@@ -224,8 +239,8 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
         await previous?.close().catch(() => undefined);
         if (a.closed || active !== a) return undefined;
         const connection = await connect({
-          agentDir, cwd: a.ctx.cwd,
-          sessionId: a.ctx.sessionManager.getSessionId(),
+          agentDir, cwd: a.cwd,
+          sessionId: a.piSessionId,
           port: flowSettings.flowPort,
           idleMs: flowSettings.flowIdleMs,
           signal: a.controller.signal,
@@ -268,6 +283,15 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
     const previous = active; active = undefined;
     await detach(previous);
   });
+  pi.on("message_end", ({ message }, ctx) => {
+    const a = active;
+    if (!a || a.closed || disabled() || ctx.sessionManager.getSessionId() !== a.piSessionId || workspaceHash(ctx.cwd) !== a.workspaceId) return;
+    try { a.observeMessage(message, event => enqueue(a, event)); }
+    catch {
+      // Results can be supplied by arbitrary extensions. Do not copy their exceptions.
+      warn(a, "observation", "a message observation was unavailable; some activity may be missing.");
+    }
+  });
   pi.registerCommand("dashboard", {
     description: "Open the shared workspace telemetry dashboard",
     handler: async (args, ctx) => {
@@ -289,7 +313,7 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
       const connection = await attach(ctx);
       if (!connection || generation !== epoch || active?.connection !== connection) return;
       if (sub === "" || sub === "open") {
-        const { cmd, args: browserArgs } = browserLaunch(process.platform, connection.url);
+        const { cmd, args: browserArgs } = browserLaunch(process.platform, connection.url, active.workspaceId);
         spawn(cmd, browserArgs, { stdio: "ignore", detached: true, windowsHide: true }).on("error", () => undefined).unref();
       }
       announce(active, false);
@@ -303,7 +327,12 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
 
 export function dashboardListeningLine(url: string): string { return `flow dashboard at ${url}`; }
 /** No cmd.exe reparsing of URL metacharacters; errors are handled by the caller. */
-export function browserLaunch(platform: NodeJS.Platform, url: string): { cmd: string; args: string[] } {
+export function browserLaunch(platform: NodeJS.Platform, url: string, workspaceId?: string): { cmd: string; args: string[] } {
+  if (workspaceId) {
+    const target = new URL(url);
+    target.searchParams.set("workspace", workspaceId);
+    url = target.href;
+  }
   if (platform === "darwin") return { cmd: "open", args: [url] };
   if (platform === "win32") return { cmd: "rundll32", args: ["url.dll,FileProtocolHandler", url] };
   return { cmd: "xdg-open", args: [url] };

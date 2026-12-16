@@ -13,14 +13,14 @@ The service is per canonical agent directory (one user/profile), not a system-wi
 installation. It is a detached Node process, launched lazily by the extension. No runtime dependency
 on Pi or tsx is allowed in that process: the source uses Node 22.19+ native erasable TypeScript.
 Node-only modules own HTTP, files, stores and leases; Pi lifecycle/UI stays in `src/extension.ts`.
-Keep Pi 1.0 minimum-host tests and separately qualify installed Pi 1.3.
+Keep Pi 1.0 minimum-host tests and separately qualify installed Pi 1.10.0.
 
 ## Contracts
 
 `shared/workspaces.ts` is the shared type boundary. Private registration includes cwd, workspace hash,
 Pi session ID, a per-attachment random client ID and PID. The workspace ID remains `workspaceHash(cwd)`
 from the existing producer contract; the label is a bounded basename, not an absolute path. Canonical
-agent-dir resolution happens in the Pi adapter (`PI_AGENT_DIR || getAgentDir()`) and is passed to the
+agent-dir resolution happens in the Pi adapter (explicit Pi profile, then `PI_AGENT_DIR`, then Pi default) and is passed to the
 service. It never accepts an arbitrary agent directory from a browser request.
 
 - `GET /api/workspaces`: browser-authenticated `WorkspaceCatalog`, no paths/control secrets.
@@ -30,7 +30,9 @@ service. It never accepts an arbitrary agent directory from a browser request.
   IDs are `<epoch>:<cursor>`. An initial join forwards its HTTP snapshot's epoch; EventSource
   reconnects with its last event ID. A missing or obsolete epoch forces an authoritative snapshot,
   replacing the old graph and cursor before accepting events from the new daemon. Legacy standalone
-  servers retain numeric event IDs.
+  servers retain numeric event IDs. The public epoch belongs to an individual store. Evicting a
+  workspace ends all streams on that store. Recreating it in the same service mints a different
+  epoch, so even an identical numeric cursor cannot reuse the previous graph.
 - A missing workspace parameter uses the catalog default; an unknown explicit ID returns 404,
   never another workspace's data. Existing single-store server adapters expose one `local` workspace.
 - `GET /internal/status`: private control authentication, returns `{ protocol: 1, serviceId }`.
@@ -94,6 +96,16 @@ Shutdown attempts the final bounded batch before unregistering, without scheduli
 Delivery is not durable or guaranteed: file-backed history can be read again after recovery, while
 compatible bus-only producers should persist their own history if durable recovery matters.
 
+When a file scan leaves unread bytes, a bus event that would jump a sequence gap is
+buffered at the tailer, not applied past unseen history. Each workspace admits at most
+256 pending events / 1 MiB. A duplicate consumes no extra slot. Saturation returns HTTP 503
+so the client can retry the same IDs and signal an outage instead of accepting lost traffic.
+Contiguous traffic remains immediate. At each scan the queue drains in sequence per stream
+when contiguous or when the backlog clears. A bus-only gap waits at most 15 seconds plus
+one scan. A log identified from parsed events keeps its own stream protected while it makes
+progress. This is bounded catch-up, not lossless delivery; unreadable files, unidentified
+streams, stalled storage or overflow can leave gaps.
+
 ## Lifetime and data
 
 The service uses one EventStore/Tailer per registered workspace, with exact workspace filtering.
@@ -128,7 +140,8 @@ no registrations and no browser SSE clients. An open browser SSE connection keep
 so the idle grace is not a hard lifetime cap while a dashboard remains connected. No automatic browser-tab spawning is added: open the
 shared page once with `/dashboard`, then leave it connected. `/dashboard stop` detaches this run only
 and cancels its automatic recovery; `serve` reattaches it unless `--no-flow` was supplied.
-`/dashboard status` prints the shared URL.
+`/dashboard status` prints the shared URL. Explicit browser launches add the calling
+workspace hash to that URL; the descriptor, token and shared listener remain unchanged.
 
 The browser polls the small catalog every 2 seconds, preserves a valid workspace URL selection,
 and resets graph, filters, replay, selection and cursor on switching. Abort previous snapshot requests,

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Qualify pi-persona-flow through an explicitly installed Pi 1.3 SDK. This is a
+ * Qualify pi-persona-flow through an explicitly installed Pi 1.10 SDK. This is a
  * headless, offline host check: the only profile/workspace is a fresh OS-temp
  * root, the model provider is Pi's local faux provider, and outbound fetches are
  * blocked. An optional pi-persona source entry exercises the real producer and
@@ -13,7 +13,7 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createRequire, registerHooks } from "node:module";
+import { createRequire, findPackageJSON, registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -29,7 +29,7 @@ if (!hostArg || !isAbsolute(hostArg)) {
 const hostRoot = resolve(hostArg);
 const hostPackage = JSON.parse(await readFile(join(hostRoot, "package.json"), "utf8"));
 assert.equal(hostPackage.name, "@earendil-works/pi-coding-agent", `Unexpected Pi host package at ${hostRoot}`);
-assert.equal(hostPackage.version, "1.3.0", `Expected installed Pi 1.3.0, found ${hostPackage.version}`);
+assert.equal(hostPackage.version, "1.10.0", `Expected installed Pi 1.10.0, found ${hostPackage.version}`);
 
 const projectRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const flowEntry = join(projectRoot, "src", "extension.ts");
@@ -41,14 +41,20 @@ if (personaEntry && !existsSync(personaEntry)) throw new Error(`pi-persona exten
 // Clear every Pi/provider setting before importing host or extension code. Pi receives a
 // throwaway profile and an in-memory credential store; no operator auth or telemetry is read.
 const savedEnv = { ...process.env };
-const envWhitelist = new Set(["PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "COMSPEC"]);
-for (const key of Object.keys(process.env)) if (!envWhitelist.has(key)) delete process.env[key];
+// Git Bash can uppercase SYSTEMROOT on Windows. Losing that entry before
+// spawning Node aborts crypto initialization before the service script runs.
+const envWhitelist = new Set(["PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "COMSPEC"]);
+for (const key of Object.keys(process.env)) {
+	const name = process.platform === "win32" ? key.toUpperCase() : key;
+	if (!envWhitelist.has(name)) delete process.env[key];
+}
+process.env.NODE_TLS_REJECT_UNAUTHORIZED = "1";
 process.env.PI_OFFLINE = "1";
 
 const tempRoot = await mkdtemp(join(tmpdir(), "pi-persona-flow-host-qualification-"));
 const workspace = join(tempRoot, "workspace");
 const agentDir = join(tempRoot, "agent");
-const probeEntry = join(tempRoot, "pi13-host-identity-probe.ts");
+const probeEntry = join(tempRoot, "pi110-host-identity-probe.ts");
 const flowPort = "0";
 let fetchBefore;
 let networkRequests = 0;
@@ -138,7 +144,7 @@ async function makeLoader(host, extensions, settingsManager) {
 	});
 	await loader.reload();
 	const state = loader.getExtensions();
-	assert.deepEqual(state.errors, [], "Installed Pi 1.3's real extension loader must load all requested extensions cleanly");
+	assert.deepEqual(state.errors, [], "Installed Pi 1.10's real extension loader must load all requested extensions cleanly");
 	assert.equal(state.extensions.length, extensions.length, "Pi's real extension loader omitted or duplicated an extension");
 	return loader;
 }
@@ -187,7 +193,14 @@ async function waitForSnapshot(url, predicate, description, timeoutMs = 12_000) 
 	assert.fail(`Timed out waiting for ${description}; last snapshot: ${JSON.stringify(last)}`);
 }
 
-const hostRequire = createRequire(pathToFileURL(join(hostRoot, "package.json")));
+// Resolve from the installed host: Pi's packages may be hoisted or nested.
+const hostBase = pathToFileURL(join(hostRoot, "package.json"));
+const hostRequire = createRequire(hostBase);
+function hostDependency(name) {
+	const manifest = findPackageJSON(`@earendil-works/${name}`, hostBase);
+	assert.ok(manifest, `Missing installed host package ${name}`);
+	return dirname(manifest);
+}
 const typeboxEntry = hostRequire.resolve("typebox");
 registerHooks({
 	resolve(specifier, context, nextResolve) {
@@ -199,7 +212,7 @@ registerHooks({
 			if (specifier !== bare) continue;
 			const packageRoot = packageName === "pi-coding-agent"
 				? hostRoot
-				: join(hostRoot, "node_modules", "@earendil-works", packageName);
+				: hostDependency(packageName);
 			return nextResolve(pathToFileURL(join(packageRoot, "dist", "index.js")).href, context);
 		}
 		return nextResolve(specifier, context);
@@ -219,9 +232,9 @@ try {
 	const { workspaceHash } = await import("../src/tailer.ts");
 
 	for (const packageName of PACKAGE_NAMES.slice(1)) {
-		const packageRoot = join(hostRoot, "node_modules", "@earendil-works", packageName);
+		const packageRoot = hostDependency(packageName);
 		const packageJson = JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8"));
-		assert.equal(packageJson.version, "1.3.0", `Pi host dependency ${packageName} is not aligned to 1.3.0`);
+		assert.equal(packageJson.version, "1.10.0", `Pi host dependency ${packageName} is not aligned to 1.10.0`);
 	}
 
 	const flowHtml = join(projectRoot, "dist", "web", "index.html");
@@ -229,8 +242,8 @@ try {
 	await writeFile(probeEntry, `import { VERSION, getAgentDir } from "@earendil-works/pi-coding-agent";\nexport default function (pi) {\n  pi.on("session_start", (_event, ctx) => {\n    pi.appendEntry("flow-host-identity-probe", { version: VERSION, agentDir: getAgentDir(), mode: ctx.mode, hasUI: ctx.hasUI });\n  });\n}\n`, "utf8");
 
 	const host = await import(pathToFileURL(join(hostRoot, "dist", "index.js")).href);
-	assert.equal(host.VERSION, "1.3.0");
-	const fauxModule = await import(pathToFileURL(join(hostRoot, "node_modules", "@earendil-works", "pi-ai", "dist", "providers", "faux.js")).href);
+	assert.equal(host.VERSION, "1.10.0");
+	const fauxModule = await import(pathToFileURL(join(hostDependency("pi-ai"), "dist", "providers", "faux.js")).href);
 	const settingsManager = host.SettingsManager.inMemory({ retry: { enabled: false }, compaction: { enabled: false } });
 	const runtime = await host.ModelRuntime.create({
 		credentials: makePrivateCredentials(),
@@ -240,7 +253,7 @@ try {
 	});
 	const providerId = "pi-persona-flow-qualification";
 	const modelId = "local";
-	const faux = fauxModule.fauxProvider({ provider: providerId, models: [{ id: modelId, name: "Pi 1.3 local qualification" }] });
+	const faux = fauxModule.fauxProvider({ provider: providerId, models: [{ id: modelId, name: "Pi 1.10 local qualification" }] });
 	runtime.registerNativeProvider(faux.provider);
 	await runtime.setRuntimeApiKey(providerId, "synthetic-qualification-key-never-transmitted");
 	const model = runtime.getModel(providerId, modelId);
@@ -253,7 +266,7 @@ try {
 			return fetchBefore(input, init);
 		}
 		networkRequests += 1;
-		throw new Error("Pi 1.3 qualification network tripwire: outbound HTTP is disabled.");
+		throw new Error("Pi 1.10 qualification network tripwire: outbound HTTP is disabled.");
 	};
 
 	// The host identity probe is itself loaded by Pi's extension loader. This catches cases where
@@ -271,7 +284,7 @@ try {
 	assert.match(disabledOutput.stdout + disabledOutput.stderr, /--no-flow/, "Manual dashboard start/status must explain that --no-flow disables the whole run");
 	const identityEntry = optedOut.sessionManager.getEntries().find((entry) => entry.type === "custom" && entry.customType === "flow-host-identity-probe");
 	assert.ok(identityEntry, "Pi's installed loader did not execute the host identity probe");
-	assert.equal(identityEntry.data?.version, "1.3.0", "The extension loader did not resolve imports to installed Pi 1.3");
+	assert.equal(identityEntry.data?.version, "1.10.0", "The extension loader did not resolve imports to installed Pi 1.10");
 	assert.equal(resolve(identityEntry.data?.agentDir), resolve(agentDir), "The extension loader did not use the isolated Pi profile");
 	assert.equal(identityEntry.data?.mode, "json", "The qualification session is not actually headless/json mode");
 	assert.equal(identityEntry.data?.hasUI, false, "Pi unexpectedly exposed an interactive UI in headless mode");
@@ -294,7 +307,7 @@ try {
 	const viewer = await makeSession(host, { extensions: [flowEntry, probeEntry], modelRuntime: runtime, model, label: "viewer" });
 	const viewerOutput = await bindHeadless(viewer);
 	const dashboardUrl = viewerOutput.stderr.match(/flow dashboard at (https?:\/\/\S+)/)?.[1];
-	assert.ok(dashboardUrl, `Default headless Pi 1.3 startup did not announce its authenticated URL on stderr: ${viewerOutput.stderr}`);
+	assert.ok(dashboardUrl, `Default headless Pi 1.10 startup did not announce its authenticated URL on stderr: ${viewerOutput.stderr}`);
 	assert.equal(viewerOutput.stdout.includes("flow dashboard at "), false, "Default headless autostart polluted stdout");
 	const parsedDashboardUrl = new URL(dashboardUrl);
 	assert.equal(parsedDashboardUrl.hostname, "127.0.0.1", "Dashboard must bind only to loopback");
@@ -305,6 +318,9 @@ try {
 	assert.equal(initialService.url, dashboardUrl, "The announced browser URL differs from the private service descriptor");
 	const viewerCommand = viewer.session.extensionRunner?.getCommand("dashboard");
 	assert.ok(viewerCommand, "The actual host did not register /dashboard");
+	for (const name of ["flow", "council", "delegate"]) {
+		assert.ok(!viewer.session.getAllTools().some(tool => tool.name === name), `Viewer unexpectedly provides ${name}`);
+	}
 
 	const flowRootResponse = await fetch(dashboardUrl);
 	assert.equal(flowRootResponse.status, 200, "The tokenized dashboard URL did not serve the shipped page");
@@ -354,7 +370,12 @@ try {
 		// A deterministic local faux response exercises both actual producer sessions plus
 		// pi-persona's real delegate tool, in-process engine and telemetry projection. No network or
 		// model credentials are available here.
-		faux.setResponses([fauxModule.fauxAssistantMessage("The second independent producer started locally.")]);
+		faux.setResponses([
+			fauxModule.fauxAssistantMessage(fauxModule.fauxToolCall("timer", {
+				action: "arm", delaySeconds: 3600, label: "CANARY-label", message: "CANARY-body",
+			}, { id: "flow-qualification-timer" }), { stopReason: "toolUse" }),
+			fauxModule.fauxAssistantMessage("The second independent producer started locally."),
+		]);
 		await producerTwo.session.prompt("Start the second isolated offline producer session.");
 		await producerOne.session.prompt("/persona flow-qualification");
 		faux.setResponses([
@@ -362,19 +383,21 @@ try {
 				agent: "flow-worker",
 				name: "Flow-identity-worker",
 				task: "Return one short observation for the isolated host qualification.",
-				sync: true,
+				tools: [],
 			}, { id: "flow-host-qualification-delegate" }), { stopReason: "toolUse" }),
 			fauxModule.fauxAssistantMessage("The flow-worker returned its local qualification observation."),
 			fauxModule.fauxAssistantMessage("The actual Pi worker completed successfully."),
 		]);
 		await producerOne.session.prompt("Delegate the isolated observation to flow-worker.");
 		await producerOne.session.agent.waitForIdle();
-		assert.equal(faux.state.callCount, 4, `Expected the second producer plus supervisor, worker and supervisor faux turns; got ${faux.state.callCount}`);
+		assert.equal(faux.state.callCount, 5, `Expected two timer-session turns plus supervisor, worker and supervisor faux turns; got ${faux.state.callCount}`);
 		const delegateToolResult = producerOne.sessionManager.getBranch()
 			.map((entry) => entry.type === "message" ? entry.message : undefined)
 			.find((message) => message?.role === "toolResult" && message.toolName === "delegate");
 		assert.equal(delegateToolResult?.isError, false, "The actual Pi delegate tool did not report success");
-		assert.equal(delegateToolResult?.details?.views?.[0]?.ok, true, "The delegate result did not mark the faux-backed worker successful");
+		const settled = delegateToolResult?.details?.settledRuns;
+		assert.equal(settled?.length, 1, "The supervisor did not collect exactly one worker");
+		assert.equal(settled[0].agent, "flow-worker");
 		assert.equal(networkRequests, 0, "An external network request escaped the offline host harness");
 		const workspaceCatalogUrl = new URL(dashboardUrl);
 		workspaceCatalogUrl.pathname = "/api/workspaces";
@@ -392,6 +415,19 @@ try {
 			expectedInstances(value).length === 2 && Object.values(value.state.agents).some((agent) =>
 				agent.producerId === "pi-persona" && agent.sessionId === firstSessionId && agent.agent === "flow-worker"),
 		"two actual pi-persona session streams and the delegated worker projection");
+		const timer = snapshot.state.events.find(event => event.type === "flow.job" && event.producerId === "pi-persona-flow" &&
+			event.payload.piSessionId === secondSessionId && event.payload.tool === "timer");
+		assert.ok(timer && Number.isSafeInteger(timer.payload.deadline), "Real timer receipt missing");
+		assert.ok(!JSON.stringify(snapshot.state.events).includes("CANARY-"), "Timer label or message leaked");
+		const observations = (value) => value.state.events.filter(event => event.type === "flow.usage" &&
+			event.producerId === "pi-persona-flow" && producerSessionIds.includes(event.payload.piSessionId));
+		const usage = observations(await waitForSnapshot(dashboardUrl, value =>
+			observations(value).some(event => event.payload.piSessionId === secondSessionId && event.payload.source === "assistant") &&
+			observations(value).some(event => event.payload.piSessionId === firstSessionId && event.payload.source === "toolResult"),
+		"real assistant usage and delegated tool-result usage"));
+		assert.ok(usage.every(({ payload }) => Number.isSafeInteger(payload.output) && payload.output >= 0));
+		assert.ok(usage.some(({ payload }) => payload.source === "toolResult" && payload.output > 0));
+		assert.ok(!JSON.stringify(usage).includes("qualification observation"), "Flow leaked message text into usage");
 		const actualInstances = expectedInstances(snapshot);
 		assert.equal(actualInstances.length, 2, "Flow did not preserve both current pi-persona session identities");
 		assert.deepEqual(new Set(actualInstances.map((instance) => instance.sessionId)), new Set(producerSessionIds));
@@ -411,7 +447,7 @@ try {
 		assert.ok(worker, "Flow failed to map the real delegated worker to its producer session");
 		assert.equal(worker.label, "Flow-identity-worker", "Flow lost the leader-assigned worker display identity");
 		assert.ok(worker.key.includes(firstSessionId), "Flow's worker key is not scoped to its producer session");
-		assert.ok(worker.parentId, "Flow lost the worker's supervisor parent identity");
+		assert.equal(worker.id, `async:${settled[0].id}`, "The graph must identify the exact settled worker, not a label match");
 		assert.equal(worker.status, "done", `Flow did not receive the producer's terminal success status (got ${worker.status})`);
 		assert.equal(snapshot.state.instances[`pi-persona::${firstSessionId}`]?.producerId, "pi-persona", "The primary stream key does not preserve the producer/session tuple");
 		assert.equal(snapshot.state.instances[`pi-persona::${firstSessionId}`]?.sessionId, firstSessionId, "The primary instance carries the wrong session id");
@@ -433,7 +469,7 @@ try {
 		host: hostPackage.name,
 		version: hostPackage.version,
 		checks: {
-			installedPi13ExtensionLoader: true,
+			installedPi110ExtensionLoader: true,
 			headlessDefaultAutostart: true,
 			headlessStdoutClean: true,
 			tokenizedDashboardPageAndApi: true,
@@ -442,6 +478,8 @@ try {
 				actualPiPersonaProducer: true,
 				producerSessionStreams: producerSessionIds.length,
 				delegatedWorkerIdentity: workerFound,
+				assistantAndToolResultUsage: true,
+				timerReceipt: true,
 				workspaceId: workspaceHash(workspace),
 			} : {}),
 		},

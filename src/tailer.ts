@@ -3,8 +3,9 @@ import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import * as path from "node:path";
 
-import { parseTelemetryEvent } from "../shared/protocol.ts";
+import { FLOW_PRODUCER_ID, parseTelemetryEvent, type TelemetryEvent } from "../shared/protocol.ts";
 import { EventStore } from "./event-store.ts";
+import { entityKey } from "./reducer.ts";
 
 export function workspaceHash(cwd: string): string {
   const resolved = path.resolve(cwd);
@@ -25,6 +26,9 @@ export const MAX_READ_BYTES = 64 * 1024;
  */
 const SCAN_BUDGET_BYTES = 256 * 1024;
 const SCAN_BUDGET_MS = 5;
+const GAP_IDLE_MS = 15_000;
+const MAX_PENDING_EVENTS = 256;
+const MAX_PENDING_BYTES = 1_048_576;
 /** Nothing here deletes a user's log; history quieter than this window is simply not replayed. */
 export const DEFAULT_RETENTION_MS = 24 * 60 * 60 * 1000;
 
@@ -63,6 +67,9 @@ export function logStat(file: string): LogStat {
 }
 
 interface FileState {
+  /** The stream actually observed in this log, never inferred from its name. */
+  stream?: string;
+  advancedAt?: number;
   offset: number;
   partial: Buffer;
   identity?: string;
@@ -81,6 +88,9 @@ export class TelemetryTailer {
   private readonly retentionMs: number;
   private readonly onError?: (error: unknown) => void;
   private readonly files = new Map<string, FileState>();
+  private catchingUp = false;
+  private readonly pending = new Map<string, { event: TelemetryEvent; bytes: number; deadline: number }>();
+  private pendingBytes = 0;
   private timer: ReturnType<typeof setInterval> | undefined;
   private running = false;
   /** Where the previous tick ran out of budget, so the next one resumes there. */
@@ -145,11 +155,47 @@ export class TelemetryTailer {
     this.scanNow();
   }
 
-  /** Ingest the same envelope delivered by pi.events immediately. */
-  ingest(value: unknown): boolean {
+  /** A bus event across a gap must not advance the watermark past unread
+   * file history. Contiguous traffic (including other producers) stays live. */
+  ingest(value: unknown): boolean | "overloaded" {
     const event = parseTelemetryEvent(value);
     if (!event || event.workspaceId !== this.workspaceId) return false;
-    return this.store.append(event) !== undefined;
+    const seen = this.store.lastSequence(event);
+    if (event.seq <= seen) return false;
+    if (!this.catchingUp || event.seq === seen + 1) return this.store.append(event) !== undefined;
+    const key = JSON.stringify([event.producerId, event.sessionId, event.id]);
+    if (this.pending.has(key)) return false;
+    const bytes = Buffer.byteLength(JSON.stringify(event));
+    if (this.pending.size >= MAX_PENDING_EVENTS || this.pendingBytes + bytes > MAX_PENDING_BYTES) return "overloaded";
+    this.pending.set(key, { event, bytes, deadline: performance.now() + GAP_IDLE_MS });
+    this.pendingBytes += bytes;
+    return true;
+  }
+
+  /** Release contiguous frames after every slice. A persistent unrelated
+   * backlog cannot block a bus-only stream indefinitely. Never compare the
+   * sequence numbers of two different producer/session pairs for ordering. */
+  private drainBus(catchingUp: boolean, advancing: ReadonlySet<string> = new Set()): void {
+    this.catchingUp = catchingUp;
+    if (!this.pending.size) return;
+    const now = performance.now();
+    const streams = new Map<string, Array<[string, TelemetryEvent]>>();
+    for (const [key, { event }] of this.pending) {
+      const stream = entityKey(event.producerId, event.sessionId);
+      const rows = streams.get(stream) ?? [];
+      rows.push([key, event]);
+      streams.set(stream, rows);
+    }
+    for (const [stream, rows] of streams) {
+      rows.sort((a, b) => a[1].seq - b[1].seq);
+      for (const [key, event] of rows) {
+        const { deadline, bytes } = this.pending.get(key)!;
+        if (catchingUp && (advancing.has(stream) || now < deadline) && event.seq > this.store.lastSequence(event) + 1) break;
+        this.pending.delete(key);
+        this.pendingBytes -= bytes;
+        this.store.append(event);
+      }
+    }
   }
 
   private scan(): void {
@@ -193,7 +239,7 @@ export class TelemetryTailer {
       const stat = this.statFile(file);
       if (stat && stat.mtimeMs >= oldest) ordered.push({ file, stat });
     }
-    if (ordered.length === 0) return;
+    if (ordered.length === 0) return this.drainBus(false);
     ordered.sort((left, right) => right.stat.mtimeMs - left.stat.mtimeMs);
 
     const resumeIndex = this.resumeFrom === undefined ? -1 : ordered.findIndex((entry) => entry.file === this.resumeFrom);
@@ -212,10 +258,20 @@ export class TelemetryTailer {
       // One cold file always makes progress; the rotation then guarantees no file starves.
       if (step > 0 && (budget <= 0 || performance.now() >= deadline)) {
         this.resumeFrom = entry.file;
-        return;
+        break;
       }
       budget -= this.readFile(entry.file, entry.stat);
     }
+    let backlog = false;
+    const advancing = new Set<string>();
+    const cutoff = performance.now() - GAP_IDLE_MS;
+    for (const { file, stat } of ordered) {
+      const state = this.files.get(file);
+      if (state?.identity === stat.identity && state.offset === stat.size) continue;
+      backlog = true;
+      if (state?.stream && state.advancedAt !== undefined && state.advancedAt > cutoff) advancing.add(state.stream);
+    }
+    this.drainBus(backlog, advancing);
   }
 
   private statFile(file: string): LogStat | undefined {
@@ -252,6 +308,8 @@ export class TelemetryTailer {
       // one slice per tick would never finish, but the shipped producer compacts roughly every 2 MiB of
       // events, not every tick.
       state.identity = identity;
+      delete state.stream;
+      delete state.advancedAt;
       state.offset = 0;
       state.partial = Buffer.alloc(0);
       state.discardingPartial = false;
@@ -269,6 +327,7 @@ export class TelemetryTailer {
       consumed = fs.readSync(fd, bytes, 0, toRead, state.offset);
       if (consumed > 0) {
         state.offset += consumed;
+        state.advancedAt = performance.now();
         this.consumeBytes(state, bytes.subarray(0, consumed));
       }
     } catch (error) {
@@ -294,7 +353,12 @@ export class TelemetryTailer {
       const line = lineBytes.toString("utf8").replace(/\r$/, "");
       if (!line.trim()) continue;
       try {
-        this.ingest(JSON.parse(line));
+        const event = parseTelemetryEvent(JSON.parse(line));
+        // The reserved observer stream only travels over authenticated live ingress.
+        if (event?.workspaceId === this.workspaceId && event.producerId !== FLOW_PRODUCER_ID) {
+          state.stream = entityKey(event.producerId, event.sessionId);
+          this.store.append(event);
+        }
       } catch (error) {
         // Malformed complete lines are discarded; a later line must remain readable.
         if (error instanceof SyntaxError) continue;

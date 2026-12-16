@@ -91,6 +91,19 @@ test("TelemetryTailer follows the producer agent directory contract", () => {
   }
 });
 
+test("Flow observations are attachment-only, never backfilled from a producer log", () => {
+  const f = fixture();
+  const store = new EventStore();
+  const tailer = new TelemetryTailer({ store, agentDir: f.agentDir, workspaceId: f.workspaceId, pollMs: 0 });
+  const observation = { ...event(f.workspaceId), producerId: "pi-persona-flow", type: "flow.usage",
+    payload: { piSessionId: "s", source: "assistant", input: 20, output: 1, cacheRead: 10, cacheWrite: 0 } };
+  writeFileSync(join(f.dir, "s.jsonl"), JSON.stringify(observation) + "\n");
+  tailer.scanNow();
+  assert.equal(store.cursor, 0);
+  assert.equal(tailer.ingest(observation), true);
+  assert.equal(store.cursor, 1);
+});
+
 test("TelemetryTailer retains a partial JSONL line until its newline arrives", () => {
   const f = fixture();
   const store = new EventStore();
@@ -146,6 +159,90 @@ test("TelemetryTailer bounds an unterminated line while waiting for a newline", 
   assert.equal(store.snapshot().state.events[0]!.id, "s:1");
   assert.equal(fileState(tailer, file).partial.length, 0);
   tailer.stop();
+});
+
+test("a bus update cannot jump over a cold log's unread agent seed", () => {
+  const f = fixture();
+  const store = new EventStore();
+  const tailer = new TelemetryTailer({ store, agentDir: f.agentDir, workspaceId: f.workspaceId, pollMs: 0 });
+  const file = join(f.dir, "s.jsonl");
+  const first = event(f.workspaceId);
+  const added = { ...event(f.workspaceId, 2), type: "agent.added", payload: { id: "worker", label: "Initial", status: "running", kind: "subagent" } };
+  const update = { ...event(f.workspaceId, 3), type: "agent.updated", payload: { id: "worker", patch: { label: "Observed" } } };
+  writeFileSync(file, JSON.stringify(first) + "\n" + " ".repeat(MAX_READ_BYTES) + "\n" + JSON.stringify(added) + "\n");
+  tailer.start();
+  assert.equal(fileState(tailer, file).offset, MAX_READ_BYTES);
+  assert.equal(tailer.ingest(update), true);
+  assert.equal(tailer.ingest(update), false, "an ambiguous bus retry must not consume another buffer slot");
+  assert.equal(tailer.ingest({ ...first, producerId: "other" }), true);
+  assert.equal(store.peek().lastSeq["other::s"], 1, "contiguous independent traffic does not wait");
+  tailer.scanNow();
+  assert.equal(store.peek().agents["pi-persona::s::worker"]?.label, "Observed");
+  assert.deepEqual(store.peek().events.filter(e => e.producerId === "pi-persona").map(e => e.seq), [1, 2, 3]);
+  assert.deepEqual(store.peek().gaps, {});
+  appendFileSync(file, JSON.stringify(update) + "\n");
+  tailer.scanNow();
+  assert.equal(store.cursor, 4, "later file copy is a duplicate");
+});
+
+test("a slow but advancing file keeps its own queued updates behind the unread seed", t => {
+  const f = fixture();
+  const store = new EventStore();
+  let time = 0;
+  t.mock.method(performance, "now", () => time);
+  const tailer = new TelemetryTailer({ store, agentDir: f.agentDir, workspaceId: f.workspaceId, pollMs: 0 });
+  const added = { ...event(f.workspaceId, 2), type: "agent.added", payload: { id: "worker", label: "Initial", status: "running", kind: "subagent" } };
+  const update = { ...event(f.workspaceId, 3), type: "agent.updated", payload: { id: "worker", patch: { label: "Observed" } } };
+  writeFileSync(join(f.dir, "slow.jsonl"), JSON.stringify(event(f.workspaceId)) + "\n" +
+    " ".repeat(3 * MAX_READ_BYTES) + "\n" + JSON.stringify(added) + "\n");
+  tailer.start();
+  assert.equal(tailer.ingest(update), true);
+  assert.equal(tailer.ingest({ ...event(f.workspaceId, 5), producerId: "other" }), true);
+  time += 16_000;
+  tailer.scanNow();
+  assert.equal(store.peek().lastSeq["other::s"], 5, "unrelated bus-only gap still has a deadline");
+  assert.equal(store.peek().lastSeq["pi-persona::s"], 1);
+  tailer.scanNow();
+  tailer.scanNow();
+  assert.equal(store.peek().agents["pi-persona::s::worker"]?.label, "Observed");
+});
+
+test("cold ingress stops waiting at the deadline even with a long unrelated file", t => {
+  const f = fixture();
+  const store = new EventStore();
+  let time = 10;
+  t.mock.method(performance, "now", () => time);
+  const tailer = new TelemetryTailer({ store, agentDir: f.agentDir, workspaceId: f.workspaceId, pollMs: 0 });
+  writeFileSync(join(f.dir, "slow.jsonl"), " ".repeat(5 * MAX_READ_BYTES) + "\n");
+  tailer.start();
+  assert.equal(tailer.ingest(event(f.workspaceId, 3)), true);
+  time += 14_999;
+  tailer.scanNow();
+  assert.equal(store.cursor, 0);
+  time++;
+  tailer.scanNow();
+  assert.equal(store.cursor, 1);
+  assert.deepEqual(store.peek().gaps["pi-persona::s"], [{from: 1, to: 2}]);
+});
+
+test("cold ingress is bounded, drains in sequence and does not strand a bus-only stream", () => {
+  const f = fixture();
+  const store = new EventStore();
+  const tailer = new TelemetryTailer({ store, agentDir: f.agentDir, workspaceId: f.workspaceId, pollMs: 0 });
+  const file = join(f.dir, "slow.jsonl");
+  writeFileSync(file, " ".repeat(2 * MAX_READ_BYTES) + "\n");
+  tailer.start();
+  const bus = (seq: number) => ({ ...event(f.workspaceId, seq), payload: { status: "active" } });
+  for (let seq = 257; seq >= 2; seq--) assert.equal(tailer.ingest(bus(seq)), true);
+  assert.equal(tailer.ingest(bus(258)), "overloaded", "saturation is distinct from a duplicate");
+  assert.equal(store.cursor, 0);
+  tailer.scanNow();
+  assert.equal(store.cursor, 0);
+  tailer.scanNow();
+  assert.equal(store.cursor, 256);
+  assert.deepEqual(store.peek().gaps["pi-persona::s"], [{ from: 1, to: 1 }]);
+  assert.equal(tailer.ingest(bus(258)), true, "draining released the bounded queue");
+  assert.equal(tailer.ingest(bus(257)), false);
 });
 
 test("TelemetryTailer accepts immediate events and rejects another workspace", () => {

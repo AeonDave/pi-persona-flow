@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createExtension, browserLaunch, workspaceHash, type FlowExtensionOptions } from "../src/extension.ts";
 import { FLOW_SETTINGS_CHANNEL } from "../src/settings.ts";
+import type { TelemetryEvent } from "../shared/protocol.ts";
 
 const url = "http://127.0.0.1:7874/?token=Ab12";
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -68,6 +69,9 @@ function mockPi(options: FlowExtensionOptions = {}, disabled = false) {
     stop: async () => { await (handlers.get("session_shutdown") as () => Promise<void>)(); },
     command: async (arg: string) => { await commands.get("dashboard")!.handler(arg, context); },
     emit: (value: unknown, channel = "pi:telemetry") => { subscriptions.get(channel)?.(value); },
+    endMessage: (message: unknown, ctx = context) => (
+      handlers.get("message_end") as (event: unknown, ctx: ExtensionContext) => unknown
+    )({ type: "message_end", message }, ctx),
     collectSettings: () => {
       const values: Array<{ id: string; settings: unknown }> = [];
       for (const handler of publicSubscriptions.get(FLOW_SETTINGS_CHANNEL) ?? []) {
@@ -82,15 +86,18 @@ async function withFlowSettings<T>(preferences: Record<string, unknown>, run: (a
   const root = await mkdtemp(join(tmpdir(), "pi-flow-settings-extension-"));
   const agentDir = join(root, "agent");
   const previousAgentDir = process.env.PI_AGENT_DIR;
+  const previousHostDir = process.env.PI_CODING_AGENT_DIR;
   const personaDir = join(agentDir, "persona");
   try {
     await mkdir(personaDir, { recursive: true });
     await writeFile(join(personaDir, "settings.json"), JSON.stringify({ version: 1, preferences, personas: {}, lastPersona: null }), "utf8");
     process.env.PI_AGENT_DIR = agentDir;
+    delete process.env.PI_CODING_AGENT_DIR;
     return await run(agentDir);
   } finally {
     if (previousAgentDir === undefined) delete process.env.PI_AGENT_DIR;
     else process.env.PI_AGENT_DIR = previousAgentDir;
+    if (previousHostDir !== undefined) process.env.PI_CODING_AGENT_DIR = previousHostDir;
     assert.equal(dirname(resolve(root)), resolve(tmpdir()));
     assert.ok(basename(root).startsWith("pi-flow-settings-extension-"));
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -101,11 +108,28 @@ function event(seq: number, workspaceId = workspaceHash(join(tmpdir(), "flow-moc
     sessionId: "s", workspaceId, type: "instance.heartbeat", payload: { status: "active" } };
 }
 
-test("factory registers /dashboard, --no-flow, and only the lifecycle hooks it uses", () => {
+test("an explicit Pi profile wins over an inherited alias for settings and service attachment", async () => {
+  await withFlowSettings({ flowEnabled: false }, async (alias) => {
+    const host = join(dirname(alias), "explicit");
+    await mkdir(host);
+    process.env.PI_CODING_AGENT_DIR = host;
+    const m = mockPi();
+    try {
+      await m.start();
+      assert.equal(m.connections, 1, "wrong profile disabled the viewer");
+      assert.equal((m.connectionOptions[0] as { agentDir: string }).agentDir, host);
+    } finally { await m.stop(); }
+  });
+});
+
+const usageCounts = { input: 20, output: 5, cacheRead: 2, cacheWrite: 0 };
+const assistantUsage = { role: "assistant", usage: usageCounts };
+
+test("factory registers /dashboard, --no-flow, and only the hooks it uses", () => {
   const m = mockPi();
   assert.deepEqual([...m.commands.keys()], ["dashboard"]);
   assert.deepEqual([...m.flags.keys()], ["no-flow"]);
-  assert.deepEqual([...m.handlers.keys()], ["session_start", "session_shutdown"]);
+  assert.deepEqual([...m.handlers.keys()], ["session_start", "session_shutdown", "message_end"]);
   assert.equal(m.connections, 0, "factory construction does not start a service");
 });
 
@@ -126,6 +150,95 @@ test("default attachment forwards validated workspace telemetry and detaches on 
   assert.equal(m.subscriptions.size, 0);
   assert.equal(m.closed, 1);
   assert.equal(m.statuses.at(-1), undefined);
+});
+
+test("message_end copies only live assistant and toolResult usage into the existing queue", async () => {
+  const forbidden = () => { throw new Error("message content or private metadata was read"); };
+  const m = mockPi({ flushMs: 60_000 });
+  const assistant = Object.freeze({
+    role: "assistant", get content() { return forbidden(); }, get model() { return forbidden(); },
+    usage: Object.freeze({ ...usageCounts, cost: { total: 0 }, get totalTokens() { return forbidden(); } }),
+  });
+  const toolResult = Object.freeze({
+    role: "toolResult", usage: Object.freeze({ ...usageCounts, output: 11, cost: { total: 1.25 } }),
+    get details() { return forbidden(); }, get content() { return forbidden(); }, get args() { return forbidden(); },
+  });
+  try {
+    await m.start();
+    assert.equal(m.endMessage(assistant), undefined, "Flow must not return a replacement message");
+    m.emit(event(1));
+    m.endMessage(toolResult);
+    m.endMessage(assistantUsage);
+    m.endMessage({ role: "toolResult", usage: { ...usageCounts, cost: { total: NaN } } });
+    m.endMessage({ role: "toolResult", get details() { return forbidden(); } });
+    m.endMessage({ role: "user", get usage() { return forbidden(); } });
+    m.endMessage({ role: "assistant", usage: { ...usageCounts, output: -1 } });
+    m.emit({ ...event(2), type: "flow.usage", producerId: "pi-persona-flow", payload: { ...usageCounts, source: "assistant", piSessionId: "forged" } });
+    assert.deepEqual(m.published, [], "usage and bus traffic wait for the same flush");
+  } finally { await m.stop(); }
+  m.endMessage(assistantUsage);
+  assert.equal(m.published.length, 1);
+  const [first, bus, second, third, fourth, ...rest] = m.published[0]! as TelemetryEvent<"flow.usage">[];
+  assert.deepEqual(bus, event(1));
+  assert.deepEqual(rest, []);
+  assert.ok(first && second && third && fourth);
+  assert.match(first.sessionId, /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/);
+  const payloads = [
+    { ...usageCounts, source: "assistant", costUsd: 0 },
+    { ...usageCounts, source: "toolResult", output: 11, costUsd: 1.25 },
+    { ...usageCounts, source: "assistant" },
+    { ...usageCounts, source: "toolResult" },
+  ];
+  for (const [index, observation] of [first, second, third, fourth].entries()) {
+    assert.ok(observation.producerVersion.length > 0);
+    assert.ok(Number.isFinite(observation.ts));
+    assert.deepEqual(observation, {
+      version: 2, type: "flow.usage", producerId: "pi-persona-flow", producerVersion: observation.producerVersion,
+      sessionId: first.sessionId, workspaceId: workspaceHash(m.context.cwd), ts: observation.ts,
+      seq: index + 1, id: `pi-persona-flow:${first.sessionId}:${index + 1}`,
+      payload: { piSessionId: "mock-session", ...payloads[index] },
+    });
+  }
+});
+
+test("a broken background receipt cannot disrupt Pi or consume a sequence", async () => {
+  const m = mockPi({ flushMs: 60_000 });
+  try {
+    await m.start();
+    m.endMessage({ role: "toolResult", toolName: "script", isError: false, get details() { throw Error("broken receipt"); } });
+    m.endMessage({ role: "toolResult", toolName: "monitor", isError: false, details: {
+      ok: true, id: "monitor-12345678-9", outcome: "timeout", label: "CANARY",
+    } });
+    m.endMessage(assistantUsage);
+  } finally { await m.stop(); }
+  const events = m.published.flat() as TelemetryEvent[];
+  assert.deepEqual(events.map(event => [event.type, event.seq]), [["flow.job", 1], ["flow.usage", 2]]);
+  assert.equal(events[0]!.sessionId, events[1]!.sessionId);
+  assert.deepEqual(events[0]!.payload, { piSessionId: "mock-session", tool: "monitor", id: "monitor-12345678-9", outcome: "timeout" });
+});
+
+test("session replacement fences stale contexts and starts a distinct usage stream", async () => {
+  const m = mockPi({ flushMs: 60_000 });
+  const next = { ...m.context, sessionManager: { ...m.context.sessionManager, getSessionId: () => "replacement" } };
+  try {
+    await m.start();
+    m.endMessage(assistantUsage);
+    const replacing = m.start(next);
+    m.endMessage(assistantUsage, m.context);
+    await replacing;
+    m.endMessage(assistantUsage, m.context);
+    m.endMessage(assistantUsage, { ...next, cwd: join(tmpdir(), "foreign-workspace") });
+    m.endMessage(assistantUsage, next);
+  } finally { await m.stop(); }
+  assert.deepEqual(m.published.map((batch) => batch.length), [1, 1]);
+  const [old, replacement] = m.published.flat() as TelemetryEvent<"flow.usage">[];
+  assert.ok(old && replacement);
+  assert.equal(old.payload.piSessionId, "mock-session");
+  assert.equal(replacement.payload.piSessionId, "replacement");
+  assert.notEqual(old.sessionId, replacement.sessionId);
+  assert.notEqual(old.id, replacement.id);
+  assert.equal(old.seq, 1);
+  assert.equal(replacement.seq, 1);
 });
 
 test("automatic headless attachment keeps stdout clean", async () => {
@@ -167,8 +280,11 @@ test("an ambiguous publish failure retries the same event IDs once without losin
 
 test("--no-flow creates no attachment/subscriptions, including on manual serve", async () => {
   const m = mockPi({}, true);
-  await m.start(); await m.command("serve"); await m.stop();
+  await m.start(); await m.command("serve");
+  m.endMessage({ get role() { return assert.fail("opted-out message was inspected"); } });
+  await m.stop();
   assert.equal(m.connections, 0);
+  assert.deepEqual(m.published, []);
   assert.equal(m.subscriptions.size, 0);
   assert.deepEqual(m.widgets, []);
   assert.match(m.notices.join(""), /--no-flow/);
@@ -182,6 +298,7 @@ test("saved Flow preferences are snapshotted at activation and can disable defau
     await m.start();
     try {
       assert.equal(m.connections, 0, "flowEnabled=false must prevent the default service attachment");
+      m.endMessage({ get role() { return assert.fail("disabled message was inspected"); } });
       assert.deepEqual(m.collectSettings(), [{ id: "flow", settings: { flowEnabled: false, flowPort: 8123, flowIdleMs: 2500 } }]);
     } finally { await m.stop(); }
   });
@@ -392,12 +509,15 @@ test("pending and in-flight events share the same bounded recovery budget", asyn
   } }) });
   try {
     await m.start();
-    for (let seq = 1; seq <= 256; seq += 1) m.emit(event(seq));
+    m.endMessage(assistantUsage);
+    for (let seq = 1; seq <= 255; seq += 1) m.emit(event(seq));
     await until(() => batches.length === 1);
-    m.emit(event(257));
+    m.endMessage(assistantUsage);
+    m.emit(event(256));
     assert.equal(m.notices.filter((text) => text.includes("queue is full")).length, 1);
     release(); await pause(15);
     assert.equal(batches.flat().length, 256);
+    assert.equal((batches[0]?.[0] as TelemetryEvent).type, "flow.usage");
   } finally { release(); await m.stop(); }
 });
 
@@ -483,6 +603,16 @@ test("dashboard never collides with pi-persona commands", () => {
   const taken = new Set([...readFileSync(host, "utf8").matchAll(/registerCommand\("([a-z-]+)"/g)].map((match) => match[1]!));
   assert.deepEqual([...m.commands.keys()].filter((name) => taken.has(name)), []);
 });
+test("manual browser launch selects the caller's workspace on the shared origin", () => {
+  const workspace = workspaceHash(join(tmpdir(), "current project"));
+  const launched = browserLaunch("linux", url, workspace);
+  const target = new URL(launched.args[0]!);
+  assert.equal(target.origin, new URL(url).origin);
+  assert.equal(target.searchParams.get("workspace"), workspace);
+  assert.equal(target.searchParams.get("token"), "Ab12");
+  assert.doesNotMatch(target.href, /current.project/);
+});
+
 test("browser launch never reparses URL through cmd.exe", () => {
   const target = `${url}&x=1`;
   assert.deepEqual(browserLaunch("win32", target), { cmd: "rundll32", args: ["url.dll,FileProtocolHandler", target] });

@@ -1,8 +1,11 @@
+import { projectJob, type JobObservation } from "./job.ts";
+
 /** Vendor-neutral telemetry wire contract with a common lifecycle vocabulary. */
 export const TELEMETRY_VERSION = 2 as const;
 export const TELEMETRY_EVENT_NAME = "pi:telemetry" as const;
 export const LEGACY_TELEMETRY_EVENT_NAME = "pi-persona:telemetry" as const;
 export const LEGACY_TELEMETRY_VERSION = 1 as const;
+export const FLOW_PRODUCER_ID = "pi-persona-flow" as const;
 
 export type InstanceStatus = "active" | "idle" | "stopped" | "stale" | (string & {});
 export type AgentKind = "subagent" | "delegate" | "council" | "flow" | "phase" | (string & {});
@@ -75,6 +78,17 @@ export interface PeerDescriptor {
   received: number;
 }
 
+/** One live Pi message's usage, not a session total. No content or provider metadata. */
+export interface UsageObservation {
+  piSessionId: string;
+  source: "assistant" | "toolResult";
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  costUsd?: number;
+}
+
 export type KnownTelemetryEventType =
   | "instance.started"
   | "instance.updated"
@@ -89,7 +103,9 @@ export type KnownTelemetryEventType =
   | "message.sent"
   | "message.received"
   | "message.replied"
-  | "peers.snapshot";
+  | "peers.snapshot"
+  | "flow.usage"
+  | "flow.job";
 export type TelemetryEventType = KnownTelemetryEventType | (string & {});
 
 export interface TelemetryPayloadByType {
@@ -107,6 +123,8 @@ export interface TelemetryPayloadByType {
   "message.received": MessageDescriptor;
   "message.replied": MessageDescriptor;
   "peers.snapshot": { peers: PeerDescriptor[] };
+  "flow.usage": UsageObservation;
+  "flow.job": JobObservation;
 }
 
 type PayloadFor<T extends TelemetryEventType> = T extends keyof TelemetryPayloadByType ? TelemetryPayloadByType[T] : Record<string, unknown>;
@@ -129,6 +147,7 @@ export type TelemetryEvent<T extends TelemetryEventType = TelemetryEventType> = 
   ? { version: typeof TELEMETRY_VERSION; producerId: string; producerVersion: string; id: string; seq: number; ts: number; sessionId: string; workspaceId: string; type: T; payload: PayloadFor<T> }
   : GenericTelemetryEvent;
 
+// Common events are available to every producer, including legacy v1. Flow's usage is not.
 const TYPES = new Set<KnownTelemetryEventType>([
   "instance.started", "instance.updated", "instance.heartbeat", "instance.stopped",
   "agent.added", "agent.updated", "agent.removed", "agent.cleared",
@@ -218,7 +237,35 @@ function count(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 8;
 }
 
+const USAGE_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/;
+const MAX_USAGE_COUNT = 1_000_000_000;
+const MAX_USAGE_COST_USD = 1_000_000;
+
+function isUsageCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= MAX_USAGE_COUNT;
+}
+
+export function isUsageCostUsd(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= MAX_USAGE_COST_USD;
+}
+
+function projectUsageObservation(value: unknown): UsageObservation | undefined {
+  const payload = objectPayload(value);
+  if (!payload) return undefined;
+  // In particular, `output` is reserved by the general sanitizer. Copy these validated
+  // scalars directly without passing any attached data through that sanitizer.
+  const { piSessionId, source, input, output, cacheRead, cacheWrite, costUsd } = payload;
+  if (typeof piSessionId !== "string" || !USAGE_SESSION_ID.test(piSessionId)
+    || (source !== "assistant" && source !== "toolResult")
+    || !isUsageCount(input) || !isUsageCount(output) || !isUsageCount(cacheRead) || !isUsageCount(cacheWrite)
+    || (costUsd !== undefined && !isUsageCostUsd(costUsd))) return undefined;
+  return { piSessionId, source, input, output, cacheRead, cacheWrite, ...(costUsd === undefined ? {} : { costUsd }) };
+}
+
 export function isKnownTelemetryEvent(event: TelemetryEvent): event is KnownTelemetryEvent {
+  // A snapshot from an older service may have retained only the envelope.
+  if (event.type === "flow.usage") return event.producerId === FLOW_PRODUCER_ID && !!projectUsageObservation(event.payload);
+  if (event.type === "flow.job") return event.producerId === FLOW_PRODUCER_ID && !!projectJob(event.payload);
   return TYPES.has(event.type as KnownTelemetryEventType);
 }
 
@@ -268,22 +315,20 @@ export function parseTelemetryEvent(value: unknown): TelemetryEvent | undefined 
   const legacy = e.version === LEGACY_TELEMETRY_VERSION;
   if (!legacy && e.version !== TELEMETRY_VERSION) return undefined;
   if (typeof e.id !== "string" || e.id.length === 0 || e.id.length > 256 || !SAFE_ID.test(e.id)) return undefined;
-  if (!Number.isSafeInteger(e.seq) || (e.seq as number) < 1) return undefined;
+  if (typeof e.seq !== "number" || !Number.isSafeInteger(e.seq) || e.seq < 1) return undefined;
   if (typeof e.ts !== "number" || !Number.isFinite(e.ts) || e.ts < 0) return undefined;
   if (typeof e.sessionId !== "string" || e.sessionId.length === 0 || e.sessionId.length > 128 || !SAFE_ID.test(e.sessionId)) return undefined;
   if (typeof e.workspaceId !== "string" || !WORKSPACE_ID.test(e.workspaceId)) return undefined;
   if (typeof e.type !== "string" || e.type.length === 0 || e.type.length > 160 || !TYPE_NAME.test(e.type)) return undefined;
-  if (!e.payload || typeof e.payload !== "object" || Array.isArray(e.payload)) return undefined;
-  if (legacy && !TYPES.has(e.type as KnownTelemetryEventType)) return undefined;
+  const rawPayload = objectPayload(e.payload);
+  if (!rawPayload) return undefined;
+  const common = TYPES.has(e.type as KnownTelemetryEventType);
+  if (legacy && !common) return undefined;
   const producerId = legacy ? "pi-persona" : e.producerId;
   const producerVersion = legacy ? "legacy-v1" : e.producerVersion;
   if (typeof producerId !== "string" || producerId.length === 0 || producerId.length > 96 || !SAFE_ID.test(producerId)) return undefined;
   if (typeof producerVersion !== "string" || producerVersion.length === 0 || producerVersion.length > 64 || !SAFE_ID.test(producerVersion)) return undefined;
-  if (TYPES.has(e.type as KnownTelemetryEventType) && containsNonFinite(e.payload)) return undefined;
-  const payload = TYPES.has(e.type as KnownTelemetryEventType) ? projectTelemetryPayload(e.type, e.payload) : {};
-  if (legacy && e.type === "agent.removed") delete payload.review;
-  if (TYPES.has(e.type as KnownTelemetryEventType) && !validKnownPayload(e.type, payload)) return undefined;
-  return {
+  const envelope = {
     version: TELEMETRY_VERSION,
     producerId,
     producerVersion,
@@ -292,7 +337,18 @@ export function parseTelemetryEvent(value: unknown): TelemetryEvent | undefined 
     ts: e.ts,
     sessionId: e.sessionId,
     workspaceId: e.workspaceId,
-    type: e.type,
-    payload,
-  } as TelemetryEvent;
+  } as const;
+  if (e.type === "flow.job" && producerId === FLOW_PRODUCER_ID) {
+    const payload = projectJob(rawPayload);
+    return payload && { ...envelope, type: "flow.job", payload };
+  }
+  if (e.type === "flow.usage" && producerId === FLOW_PRODUCER_ID) {
+    const payload = projectUsageObservation(rawPayload);
+    return payload && { ...envelope, type: "flow.usage", payload };
+  }
+  if (common && containsNonFinite(rawPayload)) return undefined;
+  const payload = common ? projectTelemetryPayload(e.type, rawPayload) : {};
+  if (legacy && e.type === "agent.removed") delete payload.review;
+  if (common && !validKnownPayload(e.type, payload)) return undefined;
+  return { ...envelope, type: e.type, payload };
 }

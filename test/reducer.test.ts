@@ -71,6 +71,14 @@ test("agent ids are scoped by Pi session and removed agents remain replayable", 
   assert.ok(state.agents[key]?.endedAt);
 });
 
+test("unknown context stays absent until reported; an explicit zero remains a real reading", () => {
+  let graph = reduceTelemetry(createGraphState(), event("instance.started", { displayName: "fresh", status: "active" }));
+  const key = entityKey("pi-persona", "s1");
+  assert.equal(graph.instances[key]?.contextPercent, undefined);
+  graph = reduceTelemetry(graph, event("instance.heartbeat", { contextPercent: 0 }, {seq: 2}));
+  assert.equal(graph.instances[key]?.contextPercent, 0);
+});
+
 test("only terminal council events carry reviews, keyed by stream and cleared on revival", () => {
   const review = { status: "unverified" as const, rounds: 2, checks: [{ open: 1, added: 1, fixed: 0, reopened: 0 }] };
   const key = entityKey("pi-persona", "s1", "c");

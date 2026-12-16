@@ -131,6 +131,56 @@ test("the detached service dependency graph imports under native Node TypeScript
   assert.equal(result.status, 0, `Native Node could not load the service graph: ${result.stderr || result.stdout}`);
 });
 
+test("eviction closes the old stream and invalidates its cursor even when the workspace immediately returns", async () => {
+  const agentDir = mkdtempSync(join(tmpdir(), "flow-evict-"));
+  const service = await startSharedService({ agentDir, port: 0, maxWorkspaces: 1 });
+  const a = registration(agentDir, "a", "client-a");
+  const b = registration(agentDir, "b", "client-b");
+  const api = (path: string) => `${endpoint(service.url)}/api/${path}?workspace=${a.workspaceId}&token=${browserToken(service.url)}`;
+  const read = async () => await (await fetch(api("snapshot"))).json() as { streamEpoch: string; cursor: number };
+  const publish = async (label: string) => {
+    const response = await control(service, "/internal/ingest", { clientId: a.clientId, events: [event(a.workspaceId, label, 1)] });
+    assert.equal(response.status, 200);
+  };
+  let stream: http.IncomingMessage | undefined;
+  try {
+    assert.equal((await control(service, "/internal/register", a)).status, 200);
+    await publish("old");
+    const previous = await read();
+    stream = await new Promise<http.IncomingMessage>((resolve, reject) => {
+      http.get(api("stream"), resolve).once("error", reject);
+    });
+    stream.resume();
+    assert.equal((await control(service, "/internal/unregister", { clientId: a.clientId })).status, 204);
+    assert.equal((await control(service, "/internal/register", b)).status, 200);
+    assert.equal((await control(service, "/internal/unregister", { clientId: b.clientId })).status, 204);
+    assert.equal((await control(service, "/internal/register", a)).status, 200);
+    await publish("replacement");
+    const current = await read();
+    assert.equal(current.cursor, previous.cursor);
+    assert.notEqual(current.streamEpoch, previous.streamEpoch);
+    await waitFor(() => stream!.readableEnded, "the evicted store must release its browser");
+    const response = await fetch(api("stream"), {
+      headers: { "Last-Event-ID": `${previous.streamEpoch}:${previous.cursor}` }, signal: AbortSignal.timeout(2500),
+    });
+    const reader = response.body!.getReader();
+    try {
+      let text = "";
+      while (!text.includes("data: ")) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        text += new TextDecoder().decode(value);
+      }
+      assert.match(text, /event: snapshot/);
+      assert.match(text, /replacement/);
+    } finally { await reader.cancel(); }
+  } finally {
+    stream?.destroy();
+    await service.close();
+    rmSync(agentDir, { recursive: true, force: true });
+  }
+});
+
 test("same-workspace clients detach independently and a shared service stays alive", async () => {
   const agentDir = mkdtempSync(join(tmpdir(), "flow-shared-clients-"));
   const service = await startSharedService({ agentDir, port: 0, idleMs: 60_000, sweepMs: 60_000 });
@@ -191,6 +241,27 @@ test("workspace registrations follow workspaceHash case identity on Windows", { 
     assert.equal((await control(service, "/internal/register", differentlyCased)).status, 200, "a second Pi using different path casing shares the same workspace store");
     assert.equal((await control(service, "/internal/register", sameClientWithDifferentCase)).status, 200, "an idempotent re-registration compares cwd by workspace identity");
     assert.equal(service.clientCount(), 2);
+  } finally {
+    await service.close();
+    rmSync(agentDir, { recursive: true, force: true });
+  }
+});
+
+test("a full cold-start queue requests a retry instead of acknowledging a dropped bus batch", async () => {
+  const agentDir = mkdtempSync(join(tmpdir(), "flow-shared-backpressure-"));
+  const service = await startSharedService({ agentDir, port: 0 });
+  const client = registration(agentDir, "alpha", "bus");
+  try {
+    const dir = join(agentDir, "telemetry", "v2", client.workspaceId);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "slow.jsonl"), " ".repeat(1024 * 1024));
+    assert.equal((await control(service, "/internal/register", client)).status, 200);
+    const events = Array.from({ length: 256 }, (_, i) => event(client.workspaceId, "bus", i + 2));
+    const send = (batch: TelemetryEvent[]) => control(service, "/internal/ingest", { clientId: client.clientId, events: batch });
+    assert.equal((await send(events)).status, 200);
+    const duplicate = await send([events[0]!]);
+    assert.deepEqual(await duplicate.json(), { accepted: 0, rejected: 1 });
+    assert.equal((await send([event(client.workspaceId, "bus", 258)])).status, 503);
   } finally {
     await service.close();
     rmSync(agentDir, { recursive: true, force: true });

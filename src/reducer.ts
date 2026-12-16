@@ -16,7 +16,6 @@ export interface InstanceView extends InstanceDescriptor {
   persona: string;
   model: string;
   pid: number;
-  contextPercent: number;
   exocomEnabled: boolean;
   producerId: string;
   sessionId: string;
@@ -86,7 +85,7 @@ export interface GraphState {
   streamClock: number;
 }
 
-const MAX_EVENTS = 5_000;
+export const MAX_EVENTS = 5_000;
 const MAX_MESSAGES = 1_000;
 const MAX_SEQUENCE_GAPS = 128;
 export const MAX_INACTIVE_STREAMS = 256;
@@ -192,7 +191,6 @@ export function fallbackInstance(producerId: string, sessionId: string, ts: numb
     model: "",
     status: "active",
     pid: 0,
-    contextPercent: 0,
     exocomEnabled: false,
     startedAt: ts,
     updatedAt: ts,
@@ -200,7 +198,7 @@ export function fallbackInstance(producerId: string, sessionId: string, ts: numb
 }
 
 function terminal(status: AgentStatus): boolean {
-  return status === "done" || status === "failed" || status === "stopped";
+  return status === "done" || status === "failed" || status === "stopped" || status === "removed";
 }
 
 function terminalTool(status: ToolView["status"]): boolean {
@@ -606,7 +604,8 @@ export function reduceTelemetry(state: GraphState, event: TelemetryEvent): Graph
         ...previous.agents,
         [key]: {
           ...current,
-          status: event.payload.status ?? (current.status === "failed" ? "failed" : "done"),
+          // Removal alone is not evidence that a worker succeeded.
+          status: event.payload.status ?? (terminal(current.status) ? current.status : "removed"),
           review: current.kind === "council" && event.payload.review ? { ...event.payload.review, seq: event.seq } : undefined,
           updatedAt: event.ts,
           endedAt: event.ts,

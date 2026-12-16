@@ -24,10 +24,30 @@ async (page) => {
   const review = inspector.getByRole("region", { name: "Critic review" });
   if (!(await review.getByText("1 open", { exact: true }).isVisible()) ||
       !(await review.getByText("No valid check for round 2").isVisible())) throw new Error("review history missing or mislabeled");
+  await inspector.getByRole("button", { name: "Back to overview" }).click();
+  const search = page.getByRole("searchbox", { name: "Find a session, agent or tool" });
+  await search.fill("Worker 10");
+  await search.press("Enter");
+  await inspector.getByRole("heading", { name: "Worker 10", exact: true }).waitFor();
+  await search.press("Escape");
+  if (await search.inputValue()) throw new Error("Esc did not reset search");
+  const attention = page.getByRole("button", { name: /Needs attention/ });
+  await attention.click();
+  if (await page.locator(".node-agent").count() !== 2) throw new Error("unrelated workers remained in attention view");
+  await attention.click();
+  await page.getByRole("combobox", { name: "Instance" }).selectOption("pi-persona::alpha");
+  if (await page.locator(".node-instance").count() !== 1 || await page.locator(".node-agent").count() !== 1) throw new Error("stream filter not scoped");
+  await page.getByRole("button", { name: "Reset", exact: true }).click();
+  await worker.click();
   const text = await page.locator("body").innerText();
   if (/CANARY|cat \/etc\/shadow/.test(text)) throw new Error("unsafe payload reached DOM");
   await page.getByRole("button", { name: "REVIEW", exact: true }).click();
   await page.getByRole("slider", { name: "Replay event position in recorded order", exact: true }).press("Home");
+  const slider = page.getByRole("slider", { name: "Replay event position in recorded order", exact: true });
+  await page.getByRole("button", { name: "Next event", exact: true }).click();
+  if (await slider.inputValue() !== "1") throw new Error("next event did not advance one step");
+  await page.getByRole("button", { name: "Previous event", exact: true }).click();
+  if (await slider.inputValue() !== "0") throw new Error("previous event did not step back");
   await page.getByRole("button", { name: "Play replay", exact: true }).click();
   await page.getByRole("button", { name: "Pause replay", exact: true }).click();
   await page.getByRole("button", { name: "Return to live", exact: true }).click();
@@ -42,5 +62,5 @@ async (page) => {
   const response = await page.request.get(api);
   if (response.status() !== 200 || /CANARY|cat \/etc\/shadow/.test(await response.text())) throw new Error("API projection failed");
   if (errors.length) throw new Error(errors.join("\n"));
-  return { waitingAlias: "Dewglass", intercomRoute: "OUT → Alpha", exocomRoute: "OUT → Remote", replay: "passed", idleRAF, pageErrors: errors.length };
+  return { waitingAlias: "Dewglass", intercomRoute: "OUT → Alpha", exocomRoute: "OUT → Remote", replay: "passed", searchAndAttention: "passed", idleRAF, pageErrors: errors.length };
 }

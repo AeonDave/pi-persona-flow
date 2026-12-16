@@ -101,6 +101,35 @@ afterEach(() => {
 });
 
 describe("workspace-scoped dashboard connection", () => {
+  it("does not paint an old stream under the new workspace label during browser history navigation", async () => {
+    oldUrl = window.location.href;
+    window.history.replaceState(null, "", "/?token=test-token&workspace=workspace-a");
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), window.location.origin);
+      return response(url.pathname === "/api/workspaces" ? catalog :
+        snapshot(url.searchParams.get("workspace") === "workspace-a" ? "Alpha" : "Beta"));
+    }));
+    const pairs: string[] = [];
+    function Capture() {
+      const view = useDashboard();
+      pairs.push(view.selectedWorkspaceId + ":" + (view.graph.instances["pi-persona::shared-session-id"]?.displayName ?? "empty"));
+      return null;
+    }
+    host = document.createElement("div");
+    root = createRoot(host);
+    act(() => root!.render(createElement(Capture)));
+    await flush();
+    act(() => {
+      window.history.replaceState(null, "", "/?token=test-token&workspace=workspace-b");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await flush();
+    expect(pairs).toContain("workspace-a:Alpha");
+    expect(pairs).toContain("workspace-b:Beta");
+    expect(pairs).not.toContain("workspace-b:Alpha");
+  });
+
   it("automatically reboots a terminally closed stream and ignores all callbacks from its replaced source", async () => {
     oldUrl = window.location.href;
     window.history.replaceState(null, "", "/?token=test-token&workspace=workspace-a");

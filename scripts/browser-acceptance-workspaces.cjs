@@ -20,7 +20,7 @@ async (page) => {
   await picker.selectOption(api.id);
   await page.getByRole("button", { name: /^agent API worker 1, waiting/ }).waitFor();
   if (await page.getByRole("button", { name: /^agent Client / }).count()) throw new Error("old workspace cards leaked across selection");
-  await inspector.getByRole("heading", { name: "Nothing selected", exact: true }).waitFor();
+  await inspector.getByRole("heading", { name: "Overview", exact: true }).waitFor();
   if (!(await page.getByText("NOW / FOLLOWING RECORDED ORDER", { exact: true }).isVisible())) throw new Error("replay state did not reset on workspace switch");
   if (await page.evaluate(() => new URL(location.href).searchParams.get("workspace")) !== api.id) throw new Error("selection was not retained in URL");
   await page.reload();

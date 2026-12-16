@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import type { TelemetryEvent } from "../../shared/protocol";
-import { Timeline } from "./App";
+import { Timeline } from "./Timeline";
 import { reconcileFilters, type Filters } from "./state";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -78,6 +78,24 @@ describe("timeline controls", () => {
     expect(host.isConnected).toBe(true);
   });
 
+  it("replay labels and controls follow the cursor and never show future events", () => {
+    const future = { ...event(2), type: "instance.stopped" } as TelemetryEvent;
+    const { host, onCursor } = show([event(1), future], 0);
+    expect(host.querySelector(".event-pills")?.textContent).not.toContain("Instance Stopped");
+    const back = host.querySelector<HTMLButtonElement>('[aria-label="Previous event"]');
+    expect(back?.disabled).toBe(true);
+    act(() => { host.querySelector<HTMLButtonElement>('[aria-label="Next event"]')!.click(); });
+    expect(onCursor).toHaveBeenLastCalledWith(1);
+    expect(slider(host).getAttribute("aria-valuetext")).toContain("1 of 2");
+  });
+
+  it("explicitly returning to live also cancels playback", () => {
+    const { host, onPlay, onCursor } = show([event(1), event(2)], 0, true);
+    act(() => { host.querySelector<HTMLButtonElement>('[aria-label="Return to live"]')!.click(); });
+    expect(onCursor).toHaveBeenCalledWith(undefined);
+    expect(onPlay).toHaveBeenCalledOnce();
+  });
+
   it("labels the recent window as recorded event order", () => {
     const { host } = show([event(2), event(1)], 1);
 
@@ -90,6 +108,12 @@ describe("timeline controls", () => {
 
 describe("scope filters", () => {
   const base: Filters = { instance: "", persona: "", channel: "all", attention: "all" };
+
+  it("preserves a chosen scope while reviewing a prefix that predates it", () => {
+    const chosen = { ...base, instance: "pi-persona::beta", persona: "reviewer" };
+    expect(reconcileFilters(chosen, {}, [], true)).toBe(chosen);
+    expect(reconcileFilters(chosen, {}, [], false)).toEqual(base);
+  });
 
   it("clears a selection whose option is gone and leaves a live one alone", () => {
     const gone = reconcileFilters({ ...base, instance: "pi-persona::beta", persona: "reviewer" }, { "pi-persona::alpha": {} }, ["operator"]);

@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import type { TelemetryEvent } from "../../shared/protocol";
 import { createGraphState, reduceTelemetry, type GraphState } from "../../src/reducer";
-import { attentionGraph, filterGraph, livePresence, TIMELINE_WINDOW, useTimelineView, type Filters, type TimelineView } from "./state";
+import { attentionGraph, attentionItems, filterGraph, livePresence, TIMELINE_WINDOW, useTimelineView, type Filters, type TimelineView } from "./state";
 
 /** The fold is the cost this view is measured by, so the test counts it rather than timing it. */
 vi.mock("../../src/reducer", async (importOriginal) => {
@@ -60,6 +60,21 @@ describe("timeline reconstruction", () => {
 });
 
 describe("review mode", () => {
+  it("discloses a truncated history rather than silently presenting a lost agent as a complete replay", () => {
+    const timeline = mountTimeline();
+    let graph = reduceTelemetry(createGraphState(), started);
+    graph = reduceTelemetry(graph, v2("alpha", 2, "agent.added", { id: "first", label: "First", kind: "subagent", status: "running" }));
+    expect(timeline.show(graph, 1).incomplete).toBe(false);
+    timeline.show(graph, undefined);
+    for (let seq = 3; seq <= 5002; seq++) graph = reduceTelemetry(graph, event(seq, "instance.updated", { status: "active" }));
+    expect(graph.agents[KEY + "::first"]?.status).toBe("running");
+    const review = timeline.show(graph, TIMELINE_WINDOW - 1);
+    expect(review.graph.agents[KEY + "::first"]).toBeUndefined();
+    expect(review.incomplete).toBe(true);
+    expect(timeline.show(graph, undefined).incomplete).toBe(false);
+    timeline.unmount();
+  });
+
   it("holds the reviewed graph still while deltas keep arriving", () => {
     const timeline = mountTimeline();
     let live = [started, ...updates.slice(0, 9)].reduce((graph, next) => reduceTelemetry(graph, next), createGraphState());
@@ -217,6 +232,26 @@ describe("instance filter", () => {
 });
 
 describe("attention view", () => {
+  it("scopes alert targets and distinguishes context pressure, worker requests and tool failures", () => {
+    let graph = workspaceGraph();
+    graph = reduceTelemetry(graph, v2("alpha", 5, "instance.updated", { contextPercent: 91 }));
+    graph = reduceTelemetry(graph, v2("alpha", 6, "agent.added", { id: "worker", kind: "subagent", label: "Worker", status: "waiting" }));
+    graph = reduceTelemetry(graph, v2("beta", 4, "tool.finished", { callId: "error", agentId: "main", name: "test", status: "failed" }));
+    expect(attentionItems(graph).map(item => item.entity.type).sort()).toEqual(["agent", "instance", "tool"]);
+    const selected = filterGraph(graph, { ...ALL, instance: "pi-persona::alpha" });
+    expect(attentionItems(selected).map(item => item.entity.key).sort()).toEqual(["pi-persona::alpha", "pi-persona::alpha::worker"]);
+  });
+
+  it("includes the owner of a failed tool without labeling the worker as failed", () => {
+    let graph = workspaceGraph();
+    graph = reduceTelemetry(graph, v2("alpha", 5, "agent.added", { id: "worker", kind: "subagent", label: "Worker", status: "running" }));
+    graph = reduceTelemetry(graph, v2("alpha", 6, "tool.finished", { callId: "error", agentId: "worker", name: "test", status: "failed" }));
+    const visible = attentionGraph(graph);
+    expect(Object.keys(visible.instances)).toEqual(["pi-persona::alpha"]);
+    expect(visible.agents["pi-persona::alpha::worker"]?.status).toBe("running");
+    expect(visible.tools["pi-persona::alpha::error"]?.status).toBe("failed");
+  });
+
   it("keeps the owning instance and ancestor chain for an agent that needs attention", () => {
     let graph = createGraphState();
     graph = reduceTelemetry(graph, v2("alpha", 1, "instance.started", {

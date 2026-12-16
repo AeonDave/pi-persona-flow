@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { parseTelemetryEvent, type TelemetryEvent } from "../../shared/protocol";
 import type { WorkspaceCatalog, WorkspaceSummary } from "../../shared/workspaces";
-import { createGraphState, entityKey, fallbackInstance, reduceTelemetry, type AgentView, type GraphState, type InstanceView } from "../../src/reducer";
+import { createGraphState, entityKey, fallbackInstance, MAX_EVENTS, reduceTelemetry, type AgentView, type GraphState, type InstanceView } from "../../src/reducer";
 
 export type ConnectionState = "connecting" | "live" | "offline";
 export type Attention = "all" | "attention";
@@ -149,11 +149,19 @@ export function useDashboard(): DashboardState {
     return () => { disposed = true; window.clearInterval(timer); inFlight?.abort(); };
   }, []);
 
+  // Never publish the next workspace's identity beside the previous graph, even
+  // for one render before the stream effect tears down the old subscription.
+  const switchWorkspace = useCallback((id: string) => {
+    if (id === selectedWorkspaceId) return;
+    setSelectedWorkspaceId(id);
+    setStream({ graph: createGraphState(), cursor: 0, connection: "connecting" });
+  }, [selectedWorkspaceId]);
+
   useEffect(() => {
-    const onPopState = (): void => setSelectedWorkspaceId(workspaceFromLocation());
+    const onPopState = (): void => switchWorkspace(workspaceFromLocation());
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, []);
+  }, [switchWorkspace]);
 
   useEffect(() => {
     if (!catalogLoaded) return;
@@ -170,9 +178,9 @@ export function useDashboard(): DashboardState {
         : selectedWorkspaceId && hasWorkspace(selectedWorkspaceId) ? selectedWorkspaceId
           : selectedWorkspaceId && !currentWasKnown ? selectedWorkspaceId
             : fallback;
-    if (next !== selectedWorkspaceId) setSelectedWorkspaceId(next);
+    switchWorkspace(next);
     if (next !== requested) setWorkspaceInLocation(next, true);
-  }, [catalog, catalogLoaded, selectedWorkspaceId]);
+  }, [catalog, catalogLoaded, selectedWorkspaceId, switchWorkspace]);
 
   const selectionState = selectedWorkspaceId === "" ? "none"
     : catalog.workspaces.some((workspace) => workspace.id === selectedWorkspaceId) ? "available"
@@ -281,9 +289,8 @@ export function useDashboard(): DashboardState {
   const selectWorkspace = useCallback((id: string): void => {
     if (!catalog.workspaces.some((workspace) => workspace.id === id) || id === selectedWorkspaceId) return;
     setWorkspaceInLocation(id, false);
-    setSelectedWorkspaceId(id);
-    setStream({ graph: createGraphState(), cursor: 0, connection: "connecting" });
-  }, [catalog.workspaces, selectedWorkspaceId]);
+    switchWorkspace(id);
+  }, [catalog.workspaces, selectedWorkspaceId, switchWorkspace]);
 
   const error = stream.error ?? catalogError;
   return {
@@ -299,6 +306,8 @@ export function useDashboard(): DashboardState {
 export const TIMELINE_WINDOW = 120;
 
 export interface TimelineView {
+  /** Truncated log or missing sequence numbers: older entities may not be reconstructible. */
+  incomplete: boolean;
   /** The event window the slider addresses. REVIEW holds it completely still: its length does not grow
    *  while deltas arrive, so a slider count that stops moving mid-review is the freeze, not a stale frame. */
   events: readonly TelemetryEvent[];
@@ -368,7 +377,8 @@ export function useTimelineView(graph: GraphState, cursor: number | undefined): 
     replay.current = next;
     return next.graph;
   }, [cursor, log, events.length]);
-  return { events, graph: reviewed ?? graph };
+  const incomplete = !!reviewed && (log.length >= MAX_EVENTS || Object.keys(reviewed.gaps).length > 0);
+  return { events, graph: reviewed ?? graph, incomplete };
 }
 
 /** A stopped or stale stream's children keep whatever status they last reported — the reducer will not
@@ -385,7 +395,7 @@ export function needsAttention(item: { status: string; contextPercent?: number }
  *  failed runs are history. A failed stamp is not a reason to keep a finished card on the canvas —
  *  the operator still sees those errors on the tools of any run that is actually still going. */
 export function liveAgent(status: string): boolean {
-  return status !== "done" && status !== "stopped" && status !== "failed";
+  return status !== "done" && status !== "stopped" && status !== "failed" && status !== "removed";
 }
 
 function liveToolWork(status: string): boolean {
@@ -403,17 +413,52 @@ function peerObservedBy(peerKey: string, sessions: Set<string>): boolean {
 
 /** The instance card a peer/exocom endpoint key refers to. Both are `producer::observer::observed`
  *  (or `producer::observer` for a self-reference); the pi being named is the LAST segment. */
-function instanceKeyForPeer(peerKey: string): string {
+export function instanceKeyForPeer(peerKey: string): string {
   const producer = peerKey.slice(0, Math.max(0, peerKey.indexOf("::")));
   const observed = peerKey.slice(peerKey.lastIndexOf("::") + 2);
   return producer && observed ? `${producer}::${observed}` : peerKey;
 }
 
+export interface AttentionItem {
+  entity: { type: "instance" | "agent" | "tool"; key: string };
+  label: string;
+  reason: string;
+  session: string;
+}
+
+/** One source for the count, quick links and the branches to keep under the attention filter. */
+export function attentionItems(graph: GraphState): AttentionItem[] {
+  const items: AttentionItem[] = [];
+  for (const [key, instance] of Object.entries(graph.instances)) {
+    if (!needsAttention(instance)) continue;
+    const reason = (instance.contextPercent ?? 0) >= 85 ? `${instance.contextPercent}% context` : instance.status;
+    items.push({ entity: { type: "instance", key }, label: instance.displayName, reason, session: key });
+  }
+  for (const agent of Object.values(graph.agents)) {
+    if (!needsAttention(agent)) continue;
+    items.push({ entity: { type: "agent", key: agent.key }, label: agent.label, reason: agent.status,
+      session: entityKey(agent.producerId, agent.sessionId) });
+  }
+  for (const tool of Object.values(graph.tools)) {
+    if (tool.status !== "failed") continue;
+    items.push({ entity: { type: "tool", key: tool.key }, label: tool.name, reason: "failed",
+      session: entityKey(tool.producerId, tool.sessionId) });
+  }
+  return items;
+}
+
 /** Preserve the hierarchy needed to render an alerting node while excluding unrelated branches. */
-export function attentionGraph(graph: GraphState): GraphState {
-  const visibleAgentKeys = new Set(
-    Object.entries(graph.agents).filter(([, agent]) => needsAttention(agent)).map(([key]) => key),
-  );
+export function attentionGraph(graph: GraphState, items = attentionItems(graph)): GraphState {
+  const visibleAgentKeys = new Set<string>();
+  const sessions = new Set<string>();
+  for (const { entity, session } of items) {
+    sessions.add(session);
+    if (entity.type === "agent") visibleAgentKeys.add(entity.key);
+    if (entity.type === "tool") {
+      const owner = graph.tools[entity.key]?.agentKey;
+      if (owner && graph.agents[owner]) visibleAgentKeys.add(owner);
+    }
+  }
   const pending = [...visibleAgentKeys];
   while (pending.length > 0) {
     const parentKey = graph.agents[pending.pop()!]?.parentKey;
@@ -421,14 +466,6 @@ export function attentionGraph(graph: GraphState): GraphState {
       visibleAgentKeys.add(parentKey);
       pending.push(parentKey);
     }
-  }
-
-  const sessions = new Set(
-    Object.entries(graph.instances).filter(([, instance]) => needsAttention(instance)).map(([key]) => key),
-  );
-  for (const key of visibleAgentKeys) {
-    const agent = graph.agents[key]!;
-    sessions.add(entityKey(agent.producerId, agent.sessionId));
   }
 
   const instances = Object.fromEntries(Object.entries(graph.instances).filter(([key]) => sessions.has(key)));
@@ -469,7 +506,7 @@ function rerootOrphans(agents: Record<string, AgentView>): Record<string, AgentV
  * LIVE canvas: a closed Pi stays in the JSONL log (REVIEW can still scrub it) but it is not
  * presence. Without this, every prior `--exocom` session in the workspace reappears as a card.
  */
-export function livePresence(graph: GraphState): GraphState {
+export function livePresence(graph: GraphState, includeFinished = false): GraphState {
   const described = Object.entries(graph.instances).filter(([, instance]) => liveStream(instance.status));
   // Nothing in the contract obliges a producer to emit instance.*. The reducer mints a minimal stream
   // card on the first event, so its stale clock and this LIVE filter apply equally to every producer.
@@ -480,7 +517,7 @@ export function livePresence(graph: GraphState): GraphState {
   for (const tool of Object.values(graph.tools)) {
     if (sessions.has(entityKey(tool.producerId, tool.sessionId)) && liveToolWork(tool.status)) liveToolOwners.add(tool.agentKey);
   }
-  const agents = Object.fromEntries(Object.entries(roster).filter(([, agent]) => liveAgent(agent.status) || liveToolOwners.has(agent.key)));
+  const agents = includeFinished ? roster : Object.fromEntries(Object.entries(roster).filter(([, agent]) => liveAgent(agent.status) || liveToolOwners.has(agent.key)));
   const liveAgentKeys = new Set(Object.keys(agents));
   const rosterKeys = new Set(Object.keys(roster));
   const tools = Object.fromEntries(Object.entries(graph.tools).filter(([, tool]) => {
@@ -534,7 +571,8 @@ export function filterGraph(graph: GraphState, filters: Filters): GraphState {
  * canvas the user cannot clear, because re-picking the row the browser already shows fires no change
  * event. Reconciling the state with the list is what the user is already looking at.
  */
-export function reconcileFilters(filters: Filters, instances: Record<string, unknown>, personas: readonly string[]): Filters {
+export function reconcileFilters(filters: Filters, instances: Record<string, unknown>, personas: readonly string[], review = false): Filters {
+  if (review) return filters; // A missing option may just be later in this frozen log.
   const staleInstance = filters.instance !== "" && instances[filters.instance] === undefined;
   const stalePersona = filters.persona !== "" && !personas.includes(filters.persona);
   if (!staleInstance && !stalePersona) return filters;

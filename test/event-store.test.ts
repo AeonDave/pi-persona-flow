@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { EventStore } from "../src/event-store.ts";
+import { EventStore, type TelemetrySnapshot } from "../src/event-store.ts";
 import { TELEMETRY_VERSION, type TelemetryEvent } from "../shared/protocol.ts";
 
 function event(seq: number, id = `session:${seq}`): TelemetryEvent {
@@ -113,7 +113,7 @@ test("append defers the graph clone until a subscriber reads the snapshot", () =
 
 test("the snapshot handed to a subscriber is a defensive copy of the graph", () => {
   const store = new EventStore(10);
-  let captured: { cursor: number; state: { instances: Record<string, { contextPercent: number }> } } | undefined;
+  let captured: TelemetrySnapshot | undefined;
   store.subscribe((_delta, snapshot) => { captured = snapshot; });
   store.append(event(1));
   assert.equal(captured?.cursor, 1);
