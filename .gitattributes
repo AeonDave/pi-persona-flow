@@ -1,0 +1,7 @@
+# Keep Vite's HTML transform and copied assets identical on Windows and Unix.
+/web/index.html text eol=lf
+/web/public/** text=auto eol=lf
+/dist/web/** text=auto eol=lf
+
+# Persona's wire corpus is checked out as LF and compared byte for byte.
+/test/parity.test.ts text eol=lf
