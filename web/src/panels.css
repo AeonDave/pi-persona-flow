@@ -115,6 +115,12 @@
   .inspector-head { position: sticky; top: -22px; z-index: 1; background: var(--panel); padding: 15px 0 10px; margin-top: -15px; }
   .inspector-head h2 { margin-top: 4px; }
 }
+@media (max-width: 420px) {
+  .session-count { padding-inline: 5px; }
+  .workspace-menu svg:first-child { display: none; }
+  .workspace-menu select { padding-inline: 4px 21px; }
+  .workspace-menu svg:last-child { right: 3px; }
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition: none !important; }
 }

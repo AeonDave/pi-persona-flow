@@ -11,6 +11,7 @@ import { createMessageObserver } from "./usage.ts";
 type Connection = Awaited<ReturnType<typeof connectFlowService>>;
 export interface FlowExtensionOptions {
   connect?: typeof connectFlowService;
+  launch?: (target: ReturnType<typeof browserLaunch>, onError: () => void) => void;
   heartbeatMs?: number;
   flushMs?: number;
   retryMs?: number;
@@ -55,6 +56,8 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
     unsubscribe: Array<() => void>;
     diagnostics: Set<string>;
     lastStatus?: string;
+    connectedBefore?: boolean;
+    attentionCount?: number;
   };
   let active: Attachment | undefined;
   let generation = 0;
@@ -97,18 +100,35 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
   }
   function status(a: Attachment): void {
     if (a.closed || active !== a || !a.ctx.hasUI) return;
-    const value = a.connection && a.healthy
-      ? `flow ${new URL(a.connection.url).host} · workspace ${a.workspaceId.slice(0, 8)}`
-      : "flow unavailable · reconnecting automatically";
+    // Plain text doubles as the native fallback and optional frame's state vocabulary.
+    const count = a.attentionCount;
+    const ready = count ? `● Flow · ${count} ${count === 1 ? "alert" : "alerts"}` : "● Flow";
+    const value = a.connection && a.healthy ? ready
+      : a.connectedBefore ? "◌ Flow · reconnecting" : "! Flow · unavailable";
     if (value === a.lastStatus) return;
     try { a.ctx.ui.setStatus("flow", value); a.lastStatus = value; } catch { /* UI teardown */ }
   }
   function announce(a: Attachment, automatic: boolean): void {
     if (a.closed || active !== a || !a.connection || !a.healthy) return;
-    const line = dashboardListeningLine(a.connection.url);
     status(a);
-    if (!a.ctx.hasUI) { report(a.ctx, line, false, automatic); return; }
-    try { a.ctx.ui.setWidget("flow", [line], { placement: "aboveEditor" }); } catch { /* RPC / UI teardown */ }
+    if (!a.ctx.hasUI) report(a.ctx, dashboardListeningLine(a.connection.url), false, automatic);
+  }
+  function openDashboard(a: Attachment): void {
+    if (active !== a || a.closed || !a.healthy || !a.connection || disabled()) return;
+    const connection = a.connection;
+    const failed = () => {
+      if (a.connection === connection) warn(a, "browser", "Flow could not open a browser. Use /dashboard status to copy the link.");
+    };
+    try {
+      const target = browserLaunch(process.platform, connection.url, a.workspaceId);
+      if (options.launch) options.launch(target, failed);
+      else {
+        const child = spawn(target.cmd, target.args, { stdio: "ignore", detached: true, windowsHide: true });
+        child.once("error", failed);
+        child.once("exit", code => { if (code !== null && code !== 0) failed(); });
+        child.unref();
+      }
+    } catch { failed(); }
   }
   function scheduleFlush(a: Attachment): void {
     if (a.closed || active !== a || !a.healthy || !a.connection || a.publishing || a.flush || a.queue.length === 0) return;
@@ -128,7 +148,6 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
     if (a.closed || active !== a) return;
     a.healthy = false;
     if (a.timer) { clearInterval(a.timer); delete a.timer; }
-    if (a.ctx.hasUI) { try { a.ctx.ui.setWidget("flow", undefined); } catch { /* UI teardown */ } }
     warn(a, "connection", text);
     status(a);
     scheduleRetry(a);
@@ -176,10 +195,24 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
       if (parsed && parsed.producerId !== FLOW_PRODUCER_ID) enqueue(a, parsed);
     };
     a.unsubscribe.push(pi.events.on(TELEMETRY_EVENT_NAME, ingest), pi.events.on(LEGACY_TELEMETRY_EVENT_NAME, ingest));
+    // Optional TUI affordance. A request cannot choose a URL, register a client,
+    // narrow the graph to one session, or reopen a detached attachment.
+    if (a.ctx.hasUI && a.ctx.mode === "tui") {
+      a.unsubscribe.push(pi.events.on("pi-persona-flow:open", value => {
+        if (!value || typeof value !== "object" || Array.isArray(value)) return;
+        const request = value as Record<string, unknown>;
+        if (request.version !== 1 || request.sessionId !== a.piSessionId || Object.keys(request).length !== 2) return;
+        openDashboard(a);
+      }));
+    }
   }
   async function heartbeat(a: Attachment): Promise<void> {
     if (a.closed || active !== a || !a.connection || !a.healthy || a.heartbeatTask) return;
-    const task = a.connection.heartbeat().catch(() => {
+    const task = a.connection.heartbeat().then(count => {
+      if (!a.healthy || a.closed || active !== a || typeof count !== "number" || count === a.attentionCount) return;
+      a.attentionCount = count;
+      status(a);
+    }).catch(() => {
       unavailable(a, "shared service is unavailable; reconnecting automatically. File-backed history remains available.");
     }).finally(() => { delete a.heartbeatTask; });
     a.heartbeatTask = task;
@@ -194,7 +227,7 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
     if (a.flush) clearTimeout(a.flush);
     for (const unsubscribe of a.unsubscribe) unsubscribe();
     if (a.ctx.hasUI) {
-      try { a.ctx.ui.setWidget("flow", undefined); a.ctx.ui.setStatus("flow", undefined); } catch { /* UI teardown */ }
+      try { a.ctx.ui.setStatus("flow", undefined); } catch { /* UI teardown */ }
     }
     // A cancelled connect may finish late. open() closes that result before resolving.
     await a.opening?.catch(() => undefined);
@@ -246,7 +279,8 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
           signal: a.controller.signal,
         });
         if (a.closed || active !== a) { await connection.close(); return undefined; }
-        a.connection = connection; a.healthy = true;
+        a.connection = connection; a.healthy = true; a.connectedBefore = true;
+        a.attentionCount = 0;
         a.retryDelay = retryMs;
         a.diagnostics.delete("connection");
         a.timer = setInterval(() => { void heartbeat(a); }, heartbeatMs);
@@ -312,10 +346,8 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
       const epoch = generation;
       const connection = await attach(ctx);
       if (!connection || generation !== epoch || active?.connection !== connection) return;
-      if (sub === "" || sub === "open") {
-        const { cmd, args: browserArgs } = browserLaunch(process.platform, connection.url, active.workspaceId);
-        spawn(cmd, browserArgs, { stdio: "ignore", detached: true, windowsHide: true }).on("error", () => undefined).unref();
-      }
+      if (sub === "" || sub === "open") openDashboard(active);
+      else if (ctx.hasUI) report(ctx, "Flow connected. Use /dashboard to open or /dashboard status to copy the link.");
       announce(active, false);
     },
   });

@@ -3,6 +3,9 @@ import { parseTelemetryEvent, type TelemetryEvent } from "../../shared/protocol"
 import type { WorkspaceCatalog, WorkspaceSummary } from "../../shared/workspaces";
 import { createGraphState, entityKey, fallbackInstance, MAX_EVENTS, reduceTelemetry, type AgentView, type GraphState, type InstanceView } from "../../src/reducer";
 
+import { attentionItems, type AttentionItem } from "../../src/attention";
+export { attentionItems, type AttentionItem };
+
 export type ConnectionState = "connecting" | "live" | "offline";
 export type Attention = "all" | "attention";
 
@@ -86,6 +89,7 @@ function parseWorkspaceCatalog(value: unknown): WorkspaceCatalog | undefined {
     if (typeof workspace.id !== "string" || workspace.id.length === 0
       || typeof workspace.label !== "string" || typeof workspace.activeSessions !== "number"
       || !Number.isInteger(workspace.activeSessions) || workspace.activeSessions < 0
+      || (workspace.attentionCount !== undefined && (!Number.isSafeInteger(workspace.attentionCount) || workspace.attentionCount < 0))
       || typeof workspace.lastSeenAt !== "number" || !Number.isFinite(workspace.lastSeenAt)) return undefined;
     workspaces.push(workspace as WorkspaceSummary);
   }
@@ -387,10 +391,6 @@ export function liveStream(status: string): boolean {
   return status !== "stopped" && status !== "stale";
 }
 
-export function needsAttention(item: { status: string; contextPercent?: number }): boolean {
-  return ["failed", "waiting", "stale"].includes(item.status) || (item.contextPercent ?? 0) >= 85;
-}
-
 /** Concluded subagents stay in the JSONL (REVIEW still has them). LIVE is presence: done/stopped/
  *  failed runs are history. A failed stamp is not a reason to keep a finished card on the canvas —
  *  the operator still sees those errors on the tools of any run that is actually still going. */
@@ -417,34 +417,6 @@ export function instanceKeyForPeer(peerKey: string): string {
   const producer = peerKey.slice(0, Math.max(0, peerKey.indexOf("::")));
   const observed = peerKey.slice(peerKey.lastIndexOf("::") + 2);
   return producer && observed ? `${producer}::${observed}` : peerKey;
-}
-
-export interface AttentionItem {
-  entity: { type: "instance" | "agent" | "tool"; key: string };
-  label: string;
-  reason: string;
-  session: string;
-}
-
-/** One source for the count, quick links and the branches to keep under the attention filter. */
-export function attentionItems(graph: GraphState): AttentionItem[] {
-  const items: AttentionItem[] = [];
-  for (const [key, instance] of Object.entries(graph.instances)) {
-    if (!needsAttention(instance)) continue;
-    const reason = (instance.contextPercent ?? 0) >= 85 ? `${instance.contextPercent}% context` : instance.status;
-    items.push({ entity: { type: "instance", key }, label: instance.displayName, reason, session: key });
-  }
-  for (const agent of Object.values(graph.agents)) {
-    if (!needsAttention(agent)) continue;
-    items.push({ entity: { type: "agent", key: agent.key }, label: agent.label, reason: agent.status,
-      session: entityKey(agent.producerId, agent.sessionId) });
-  }
-  for (const tool of Object.values(graph.tools)) {
-    if (tool.status !== "failed") continue;
-    items.push({ entity: { type: "tool", key: tool.key }, label: tool.name, reason: "failed",
-      session: entityKey(tool.producerId, tool.sessionId) });
-  }
-  return items;
 }
 
 /** Preserve the hierarchy needed to render an alerting node while excluding unrelated branches. */

@@ -1,0 +1,61 @@
+.attention-toggle[data-quiet="true"] { background: transparent; border-color: var(--edge); color: var(--muted); }
+.attention-toggle[data-quiet="true"] b { background: var(--raised); }
+.attention-toggle em { color: var(--violet); font: 600 12px var(--mono); }
+.inbox-preview { display: flex; justify-content: space-between; align-items: center; width: 100%; color: var(--muted); padding: 0 0 9px; font-size: 13px; font-weight: 600; border-bottom: 1px solid var(--line); }
+.inbox-preview:hover { color: var(--accent); }
+@media (min-width: 1101px) {
+  .control-room.inbox-open { grid-template-columns: 235px minmax(0, 1fr) clamp(350px, 28vw, 420px); }
+}
+.signal-panel.inspector { display: flex; flex-direction: column; padding: 0; min-height: 0; overflow: hidden; }
+.signal-panel:focus-visible { outline: 1px solid var(--edge); outline-offset: -1px; }
+@media (min-width: 761px) and (max-width: 1230px) {
+  .attention-toggle span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; }
+}
+.signal-header { display: flex; align-items: flex-start; justify-content: space-between; padding: 20px 16px 14px 20px; gap: 8px; }
+.signal-header h2 { display: flex; align-items: center; gap: 9px; font-size: 19px; font-weight: 600; letter-spacing: -.025em; }
+.signal-header h2 svg { color: var(--amber); }
+.signal-header span { display: block; font-size: 12px; color: var(--muted); margin-top: 5px; }
+.signal-tabs { display: flex; justify-content: space-between; gap: 6px; border-bottom: 1px solid var(--line); padding: 0 18px; }
+.signal-tabs button { font-size: 12px; color: var(--muted); padding: 8px 0 10px; border-bottom: 2px solid transparent; }
+.signal-tabs button[aria-pressed="true"] { border-color: var(--accent); color: var(--text); font-weight: 600; }
+.signal-tabs b { color: var(--subtle); font: 12px var(--mono); }
+.signal-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 18px; scrollbar-gutter: stable; }
+.signal-list .history-more { padding: 10px 0 18px; }
+.signal { --signal: var(--amber); display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 10px; padding: 17px 0; position: relative; }
+.signal[data-kind="agent"] { --signal: var(--red); }
+.signal[data-kind="message"] { --signal: var(--violet); }
+.signal[data-muted="true"] { --signal: var(--muted); }
+.signal-icon { display: grid; place-items: center; color: var(--signal); width: 26px; height: 26px; border-radius: 50%; background: color-mix(in srgb, currentColor 11%, transparent); }
+.signal:has(+ .signal)::before { content: ""; position: absolute; top: 47px; bottom: -13px; left: 12px; width: 1px; background: var(--edge); }
+.signal:has(+ .signal)::after { content: ""; height: 1px; background: var(--line); position: absolute; left: 36px; right: 0; bottom: 0; }
+.signal-heading { display: flex; gap: 6px; align-items: baseline; justify-content: space-between; margin: 3px 0 6px; }
+.signal-heading h3 { margin: 0; color: var(--signal); font-size: 13px; font-weight: 600; }
+.signal-heading time { color: var(--muted); font: 11px var(--mono); flex: none; }
+.signal-body strong { font-size: 16px; line-height: 1.3; letter-spacing: -.015em; font-weight: 600; }
+.signal-origin, .signal-route { margin-top: 4px; font: 12px/1.5 var(--mono); color: var(--muted); }
+.signal-route { color: var(--text); }
+.signal-body p, .signal-empty p { font-size: 13px; color: #b7c6d9; margin: 8px 0 0; line-height: 1.5; }
+.signal-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 12px -4px 0 0; }
+.signal-actions button, .other-signals button { display: inline-flex; gap: 4px; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted); padding: 6px 7px; min-height: 32px; font-size: 12px; font-weight: 550; }
+.signal-actions .signal-primary { background: var(--accent-dim); color: var(--accent); padding-inline: 9px; }
+.signal-actions .signal-tick { margin-left: auto; border: 1px solid var(--edge); color: var(--text); }
+.signal-actions button:hover, .other-signals button:hover { color: var(--text); background: var(--edge); }
+.signal-note { display: flex; align-items: center; gap: 9px; font-size: 12px; color: var(--muted); padding: 14px 18px; border-top: 1px solid var(--line); }
+.signal-note svg, .signal-empty svg { color: var(--accent); }
+.signal-empty { padding: 36px 12px; text-align: center; }
+.signal-empty b { display: block; margin-top: 8px; font-size: 15px; }
+.other-signals { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.other-signals > span { font-size: 12px; color: var(--muted); }
+.other-signals > div { display: flex; gap: 6px; margin-top: 6px; overflow-x: auto; padding: 3px; }
+.other-signals button { border: 1px solid var(--edge); gap: 6px; color: var(--text); padding: 5px 9px; flex: none; }
+.other-signals button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 18ch; }
+.other-signals b { color: var(--violet); }
+@media (max-width: 1100px) and (min-width: 761px) { .signal-panel.inspector { width: 360px; } }
+@media (max-width: 760px) {
+  .signal-panel.inspector { height: min(74dvh, 640px); max-height: calc(100dvh - var(--header) - 65px); }
+  .signal-header { padding: 12px 14px 8px; }
+  .signal-list, .signal-tabs { padding-inline: 12px; }
+  .signal-actions button { min-height: 36px; }
+  .signal-note { padding: 10px 12px; }
+  .signal-heading h3 { line-height: 1.3; }
+}

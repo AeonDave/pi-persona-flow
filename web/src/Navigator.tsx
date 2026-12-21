@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import { ArrowUpRight, Bot, ChevronRight, CircleCheck, Search, Server, Terminal, X } from "lucide-react";
 import { entityKey, type GraphState } from "../../src/reducer";
 import type { AttentionItem } from "./state";
+import { signalTitle } from "./Attention";
 import type { EntityId } from "./presentation";
 import { StatusDot } from "./Inspector";
 
@@ -88,21 +89,23 @@ function ToolMix({ graph, onSelect }: { graph: GraphState; onSelect: Select }) {
 }
 
 /** Shortcuts use exact keys. Do not mix other workspaces or later replay events. */
-export function Overview({ graph, items, onSelect }: { graph: GraphState; items: AttentionItem[]; onSelect: Select }) {
+export function Overview({ graph, items, onSelect, review, onOpen }: {
+  graph: GraphState; items: AttentionItem[]; onSelect: Select; review: boolean; onOpen: () => void;
+}) {
   const recent = Object.values(graph.agents).filter(agent => agent.review)
     .sort((a, b) => b.updatedAt - a.updatedAt);
   return <div className="overview">
     {!Object.keys(graph.instances).length && <p>Select a session, agent or tool to inspect its activity.</p>}
     <section className="inspector-section">
-      <span className="eyebrow">Needs attention · {items.length}</span>
-      {!items.length && <p className="quiet-state"><CircleCheck size={16} />No alerts in this view</p>}
-      {items.slice(0, 6).map(({ entity, label, session, reason }) =>
-        <button className="jump-row" key={entity.type + entity.key} onClick={() => onSelect(entity)} title={entity.key}>
-          <StatusDot status={reason} />
-          <span><b>{label}</b><small>{graph.instances[session]?.displayName} · {reason}</small></span>
+      <button className="inbox-preview" onClick={onOpen}>{review ? "Recorded signals" : "Alert center"} · {items.length}<ChevronRight size={15} /></button>
+      {!items.length && <p className="quiet-state"><CircleCheck size={16} />{review ? "No recorded signals" : "No active alerts"}</p>}
+      {items.slice(0, 3).map(item =>
+        <button className="jump-row" key={item.id} onClick={() => onSelect(item.entity)} title={item.entity.key}>
+          <StatusDot status={item.reason} />
+          <span><b>{signalTitle(item)}</b><small>{item.label} · {graph.instances[item.session]?.displayName}</small></span>
           <ChevronRight size={14} />
         </button>)}
-      {items.length > 6 && <p className="empty-small">Showing 6 of {items.length}. Filter to see all.</p>}
+      {items.length > 3 && <button className="history-more" onClick={onOpen}>See all {items.length} signals</button>}
     </section>
     <ToolMix graph={graph} onSelect={onSelect} />
     {recent.length > 0 && <section className="inspector-section">

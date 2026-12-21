@@ -31,7 +31,7 @@ function mockPi(options: FlowExtensionOptions = {}, disabled = false) {
   let closed = 0;
   const cwd = join(tmpdir(), "flow-mock-workspace");
   const context = {
-    cwd, hasUI: true, sessionManager: { getSessionId: () => "mock-session" },
+    cwd, hasUI: true, mode: "tui", sessionManager: { getSessionId: () => "mock-session" },
     ui: {
       setStatus: (_key: string, value: string | undefined) => { statuses.push(value); },
       setWidget: (_key: string, value: string[] | undefined) => { widgets.push(...value ?? []); },
@@ -142,14 +142,72 @@ test("default attachment forwards validated workspace telemetry and detaches on 
     m.emit({ invalid: true });
     await until(() => m.published.length === 1);
     assert.equal(m.published[0]!.length, 1);
-    assert.match(m.statuses.filter(Boolean).join(" | "), /127\.0\.0\.1:7874 · workspace /);
-    assert.equal(m.widgets.length, 1);
-    assert.equal(m.widgets[0], `flow dashboard at ${url}`);
+    assert.deepEqual(m.statuses, ["● Flow"]);
+    assert.deepEqual(m.widgets, [], "no URL above the editor");
     assert.deepEqual(m.notices, [], "no duplicate URL toast");
   } finally { await m.stop(); }
   assert.equal(m.subscriptions.size, 0);
   assert.equal(m.closed, 1);
   assert.equal(m.statuses.at(-1), undefined);
+});
+
+test("a local frame click opens only the current workspace, never attaches or supplies the URL", async () => {
+  const launches: ReturnType<typeof browserLaunch>[] = [];
+  const m = mockPi({ launch: target => { launches.push(target); } });
+  const channel = "pi-persona-flow:open";
+  const click = { version: 1, sessionId: "mock-session" };
+  try {
+    await m.start();
+    const handlers = m.publicSubscriptions.get(channel);
+    assert.equal(handlers?.size, 1);
+    const open = [...handlers!][0]!;
+    for (const invalid of [undefined, null, "open", {}, { ...click, version: 2 }, { ...click, sessionId: "other" }, { ...click, url: "https://invalid.example" }]) open(invalid);
+    assert.deepEqual(launches, []);
+    open(click);
+    await m.command("open");
+    const expected = browserLaunch(process.platform, url, workspaceHash(m.context.cwd));
+    assert.deepEqual(launches, [expected, expected]);
+    assert.deepEqual(m.statuses, ["● Flow"]);
+    assert.deepEqual([...m.notices, ...m.widgets], []);
+    await m.command("status");
+    assert.deepEqual(m.notices, [`flow dashboard at ${url}`]);
+    await m.command("stop");
+    assert.equal(m.publicSubscriptions.has(channel), false);
+    open(click);
+    assert.equal(m.connections, 1, "stale clicks cannot restart a detached viewer");
+    await m.start();
+    open(click);
+    assert.equal(launches.length, 2, "old handlers must stay inert across a reload");
+  } finally { await m.stop(); }
+  assert.equal(m.publicSubscriptions.has(channel), false);
+});
+
+test("existing heartbeats update the read-only global count once per change and keep the shortcut usable", async () => {
+  let calls = 0, count = 3, opened = 0;
+  const m = mockPi({ heartbeatMs: 5, launch: () => { opened++; },
+    connect: async () => ({ ...m.connection, heartbeat: async () => { calls++; return count; } }) });
+  try {
+    await m.start();
+    await until(() => calls >= 3);
+    assert.deepEqual(m.statuses, ["● Flow", "● Flow · 3 alerts"]);
+    for (const handle of m.publicSubscriptions.get("pi-persona-flow:open")!) handle({ version: 1, sessionId: "mock-session" });
+    assert.equal(opened, 1);
+    count = 0;
+    await until(() => m.statuses.at(-1) === "● Flow");
+    assert.equal(m.statuses.length, 3);
+  } finally { await m.stop(); }
+});
+
+test("frame controls are TUI-only and launch failures never disclose the token", async () => {
+  const m = mockPi({ launch: () => { throw Error(url); } });
+  try {
+    await m.start({ ...m.context, mode: "rpc" });
+    assert.equal(m.publicSubscriptions.has("pi-persona-flow:open"), false);
+    await m.start();
+    await m.command("open");
+    assert.match(m.notices.at(-1)!, /dashboard status/);
+    assert.ok(!JSON.stringify([m.notices, m.widgets, m.statuses]).includes("token="));
+  } finally { await m.stop(); }
 });
 
 test("message_end copies only live assistant and toolResult usage into the existing queue", async () => {
@@ -287,6 +345,7 @@ test("--no-flow creates no attachment/subscriptions, including on manual serve",
   assert.deepEqual(m.published, []);
   assert.equal(m.subscriptions.size, 0);
   assert.deepEqual(m.widgets, []);
+  assert.equal(m.publicSubscriptions.has("pi-persona-flow:open"), false);
   assert.match(m.notices.join(""), /--no-flow/);
 });
 
@@ -442,7 +501,8 @@ test("heartbeat failure recovers automatically and drains events queued during t
   let connects = 0;
   let recover!: () => void;
   const offline = new Promise<void>((done) => { recover = done; });
-  const m = mockPi({ heartbeatMs: 5, connect: async () => {
+  const launches: ReturnType<typeof browserLaunch>[] = [];
+  const m = mockPi({ launch: target => { launches.push(target); }, heartbeatMs: 5, connect: async () => {
     const attempt = ++connects;
     if (attempt === 2) await offline;
     return { ...m.connection, url: attempt === 1 ? url : "http://127.0.0.1:9000/?token=Cd34",
@@ -452,12 +512,18 @@ test("heartbeat failure recovers automatically and drains events queued during t
     await m.start();
     await until(() => m.notices.some((text) => text.includes("unavailable")));
     assert.match(m.statuses.at(-1)!, /reconnecting/);
+    const open = [...m.publicSubscriptions.get("pi-persona-flow:open")!][0]!;
+    const click = { version: 1, sessionId: "mock-session" };
+    open(click);
+    assert.deepEqual(launches, [], "an unavailable service cannot open a stale address");
     m.emit(event(1)); m.emit(event(2));
     recover();
     await until(() => m.published.flat().length === 2);
     assert.equal(connects, 2, "no manual command is needed to reconnect");
-    assert.match(m.statuses.at(-1)!, /127\.0\.0\.1:9000/);
-    assert.equal(m.widgets.at(-1), "flow dashboard at http://127.0.0.1:9000/?token=Cd34");
+    assert.equal(m.statuses.at(-1), "● Flow");
+    assert.deepEqual(m.widgets, []);
+    open(click);
+    assert.deepEqual(launches, [browserLaunch(process.platform, "http://127.0.0.1:9000/?token=Cd34", workspaceHash(m.context.cwd))]);
     assert.equal(m.closed, 1, "the obsolete client is closed before its replacement");
   } finally { recover(); await m.stop(); }
 });
@@ -472,6 +538,7 @@ test("failed startup retries automatically without dropping its queued bus event
     await m.start(); m.emit(event(1));
     await until(() => m.published.length === 1);
     assert.equal(attempts, 3);
+    assert.deepEqual(m.statuses, ["! Flow · unavailable", "● Flow"]);
     assert.deepEqual(m.published[0], [event(1)]);
     assert.equal(m.notices.length, 1, "repeated failures do not spam the operator");
     assert.ok(m.notices.every((text) => !text.includes("Run /dashboard")));
@@ -496,7 +563,7 @@ test("exhausted delivery recovers automatically with the original IDs and ingest
     m.emit(event(2)); failing();
     await until(() => connects === 2 && batches.length === 3);
     assert.deepEqual(batches, [[event(1)], [event(1)], [event(1), event(2)]]);
-    assert.match(m.statuses.at(-1)!, /127\.0\.0\.1/);
+    assert.equal(m.statuses.at(-1), "● Flow");
   } finally { failing(); await m.stop(); }
 });
 
@@ -545,11 +612,13 @@ test("stop cancels an automatic reconnect and closes its late result", async () 
     const stopping = m.command("stop");
     assert.equal(signal?.aborted, true);
     recover(); await stopping;
-    const notices = m.widgets.length;
+    const notices = m.notices.length;
     await pause(25);
     assert.equal(attempts, 2);
     assert.equal(m.closed, 2);
-    assert.equal(m.widgets.length, notices, "a cancelled reconnect never announces its stale URL");
+    assert.equal(m.notices.length, notices, "a cancelled reconnect never announces its stale URL");
+    assert.equal(m.statuses.at(-1), undefined);
+    assert.deepEqual(m.widgets, []);
     assert.equal(m.subscriptions.size, 0);
   } finally { recover(); await m.stop(); }
 });

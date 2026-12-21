@@ -12,7 +12,14 @@ import type {
 import { isKnownTelemetryEvent } from "../shared/protocol.ts";
 
 
+// Preserve the first signal across duplicate projections and retained-log rollover.
+export const CONTEXT_ALERT_PERCENT = 90;
+type Signal = Pick<TelemetryEvent, "seq" | "ts" | "id">;
+function signal({ seq, ts, id }: TelemetryEvent): Signal { return { seq, ts, id }; }
+
 export interface InstanceView extends InstanceDescriptor {
+  startedSeq?: number;
+  pressureSince?: Signal;
   persona: string;
   model: string;
   pid: number;
@@ -28,6 +35,7 @@ export interface InstanceView extends InstanceDescriptor {
 }
 
 export interface AgentView extends AgentDescriptor {
+  alertSince?: Signal;
   review?: ReviewSummary & { seq: number };
   key: string;
   sessionId: string;
@@ -506,6 +514,8 @@ export function reduceTelemetry(state: GraphState, event: TelemetryEvent): Graph
         [streamKey(producerId, event.sessionId)]: {
           ...base,
           ...event.payload,
+          startedSeq: event.seq,
+          ...((event.payload.contextPercent ?? 0) >= CONTEXT_ALERT_PERCENT ? { pressureSince: signal(event) } : {}),
           producerId,
           sessionId: event.sessionId,
           startedAt: event.ts,
@@ -527,6 +537,8 @@ export function reduceTelemetry(state: GraphState, event: TelemetryEvent): Graph
         merged.status = current.reportedStatus ?? "running";
       }
       if (merged.status !== "stale") delete merged.reportedStatus;
+      if ((merged.contextPercent ?? 0) < CONTEXT_ALERT_PERCENT) delete merged.pressureSince;
+      else merged.pressureSince ??= signal(event);
       next.instances = {
         ...previous.instances,
         [streamKey(producerId, event.sessionId)]: merged,
@@ -571,6 +583,7 @@ export function reduceTelemetry(state: GraphState, event: TelemetryEvent): Graph
           startedAt: event.ts,
           updatedAt: event.ts,
           ...(terminal(payload.status) ? { endedAt: event.ts } : {}),
+          ...(payload.status === "waiting" || payload.status === "failed" ? { alertSince: signal(event) } : {}),
         },
       };
       break;
@@ -585,6 +598,8 @@ export function reduceTelemetry(state: GraphState, event: TelemetryEvent): Graph
         [key]: {
           ...current,
           ...patch,
+          ...(patch.status !== undefined && patch.status !== current.status
+            ? { alertSince: patch.status === "waiting" || patch.status === "failed" ? signal(event) : undefined } : {}),
           ...(current.review && ((patch.status !== undefined && patch.status !== current.status) ||
             (patch.kind !== undefined && patch.kind !== current.kind)) ? { review: undefined } : {}),
           ...(patch.parentId ? { parentKey: entityKey(producerId, event.sessionId, patch.parentId) } : {}),
@@ -604,6 +619,7 @@ export function reduceTelemetry(state: GraphState, event: TelemetryEvent): Graph
         ...previous.agents,
         [key]: {
           ...current,
+          ...(event.payload.status === "failed" && current.status !== "failed" ? { alertSince: signal(event) } : {}),
           // Removal alone is not evidence that a worker succeeded.
           status: event.payload.status ?? (terminal(current.status) ? current.status : "removed"),
           review: current.kind === "council" && event.payload.review ? { ...event.payload.review, seq: event.seq } : undefined,

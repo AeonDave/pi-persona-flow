@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import extension, { workspaceHash } from "../src/extension.ts";
+import { createExtension, workspaceHash } from "../src/extension.ts";
 import { EventStore } from "../src/event-store.ts";
 import { startServer } from "../src/server.ts";
 import { waitForServiceIdle } from "./setup/service-cleanup.ts";
@@ -37,24 +37,41 @@ test("ten default Pi clients share one dashboard despite a port collision", { ti
     const urls = await Promise.all(Array.from({ length: 10 }, async (_, index) => {
       const handlers = new Map<string, (...args: unknown[]) => unknown>();
       const subscriptions = new Map<string, (value: unknown) => void>();
-      const widgets: string[] = [];
+      const widgets: string[] = [], launches: string[] = [];
+      const statuses: Array<string | undefined> = [];
       const api = {
         on: (name: string, fn: (...args: unknown[]) => unknown) => { handlers.set(name, fn); },
         registerCommand: () => {}, registerFlag: () => {}, getFlag: () => undefined,
         events: { on: (name: string, fn: (value: unknown) => void) => { subscriptions.set(name, fn); return () => { subscriptions.delete(name); }; } },
       } as unknown as ExtensionAPI;
-      extension(api);
+      createExtension(api, { launch: target => { launches.push(target.args.at(-1)!); } });
       const shutdown = async () => { await handlers.get("session_shutdown")?.(); assert.equal(subscriptions.size, 0); };
       shutdowns.push(shutdown);
-      await handlers.get("session_start")?.({}, { cwd, sessionManager: { getSessionId: () => `pi-${index}` }, hasUI: true, ui: {
-        setStatus: () => {}, notify: () => {},
+      const sessionId = `pi-${index}`;
+      await handlers.get("session_start")?.({}, { cwd, sessionManager: { getSessionId: () => sessionId }, hasUI: true, mode: "tui", ui: {
+        setStatus: (_key: string, value: string | undefined) => { statuses.push(value); }, notify: () => {},
         setWidget: (_key: string, lines: string[] | undefined) => { widgets.push(...lines ?? []); },
       } });
-      const url = widgets.find((line) => line.startsWith("flow dashboard at "))?.slice("flow dashboard at ".length);
-      assert.ok(url, "each independent Pi must announce the shared listener");
-      return url;
+      assert.deepEqual(widgets, []);
+      assert.deepEqual(statuses, ["● Flow"]);
+      assert.equal(launches.length, 0, "automatic attachment never opens a browser");
+      subscriptions.get("pi-persona-flow:open")?.({ version: 1, sessionId });
+      assert.equal(launches.length, 1, "every attached Pi can open the shared viewer");
+      const target = new URL(launches[0]!);
+      assert.equal(target.searchParams.get("workspace"), workspaceId);
+      assert.deepEqual([...target.searchParams.keys()].sort(), ["token", "workspace"], "no per-session filter");
+      return target.href;
     }));
     assert.equal(new Set(urls).size, 1, "all clients must attach to one shared service and browser URL");
+    const catalogUrl = new URL(urls[0]!);
+    catalogUrl.pathname = "/api/workspaces";
+    const sessions = async () => {
+      const response = await fetch(catalogUrl);
+      assert.equal(response.status, 200);
+      const catalog = await response.json() as { workspaces: Array<{ activeSessions: number }> };
+      return catalog.workspaces.map(workspace => workspace.activeSessions);
+    };
+    assert.deepEqual(await sessions(), [10], "clicking does not duplicate registrations");
     await Promise.all(urls.map(async (url) => {
       const endpoint = new URL(url);
       endpoint.pathname = "/api/snapshot";
@@ -77,6 +94,7 @@ test("ten default Pi clients share one dashboard despite a port collision", { ti
       assert.equal((await fetch(endpoint)).status, 401);
     }));
     await shutdowns[0]!();
+    assert.deepEqual(await sessions(), [9], "only the closed session detaches");
     const survivor = new URL(urls[1]!);
     survivor.pathname = "/api/snapshot";
     assert.equal((await fetch(survivor)).status, 200, "stopping one Pi must not stop another's dashboard");

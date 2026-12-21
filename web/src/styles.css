@@ -59,6 +59,10 @@ button, .select-wrap, .search-box { transition: background-color .14s, border-co
   margin-left: auto; display: flex; align-items: center; gap: 9px;
   font: 600 11px var(--mono); letter-spacing: .08em; color: var(--accent);
 }
+.session-count {
+  flex: none; padding: 4px 8px; border: 1px solid var(--edge); border-radius: 6px;
+  background: var(--raised); font-size: 12px; font-weight: 600; white-space: nowrap;
+}
 .connection-offline { color: var(--red); }
 .connection-connecting { color: var(--amber); }
 .link-state i, .status-dot, .node-status i {
@@ -136,7 +140,7 @@ button, .select-wrap, .search-box { transition: background-color .14s, border-co
   background: #28221c; border: 1px solid #4d3e2b;
 }
 .attention-toggle b { padding: 0 5px; border-radius: 4px; background: #463822; }
-.attention-toggle:hover, .attention-toggle[aria-pressed="true"] { border-color: var(--amber); background: #3a2f21; }
+.attention-toggle:hover, .attention-toggle[aria-expanded="true"] { border-color: var(--amber); background: #3a2f21; }
 .stats { gap: clamp(14px, 2.3vw, 42px); margin: 13px 0 15px; font-size: 12px; color: var(--muted); }
 .stats b { font-size: 15px; color: var(--text); font-weight: 600; }
 .stats svg { color: var(--subtle); }

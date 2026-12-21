@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { ArrowUpLeft, ChevronRight, PanelRight, X } from "lucide-react";
-import { entityKey, type GraphState, type MessageView, type ToolView } from "../../src/reducer";
+import { CONTEXT_ALERT_PERCENT, entityKey, type GraphState, type MessageView, type ToolView } from "../../src/reducer";
 import {
   agentElapsed, displayAgentStatus, formatDuration, formatElapsed, messageRoute, messageRouteIds,
   messagesForSelection, messageTraceMetadata, relative, short, toolsForSelection, toolStats, unresolvedOwner, type EntityId,
@@ -24,7 +24,7 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 }
 
 function ContextMeter({ percent }: { percent: number }) {
-  return <div className="context-meter" data-high={percent >= 85}>
+  return <div className="context-meter" data-high={percent >= CONTEXT_ALERT_PERCENT}>
     <div><span>Context window</span><b>{percent}%</b></div>
     <div className="meter"><i style={{width: `${Math.min(100, percent)}%`}} /></div>
   </div>;

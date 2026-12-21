@@ -1,7 +1,9 @@
 import * as path from "node:path";
 
 import type { WorkspaceCatalog, WorkspaceRegistration, WorkspaceSummary } from "../../shared/workspaces.ts";
+import { activeAttentionCount } from "../attention.ts";
 import { EventStore } from "../event-store.ts";
+import type { GraphState } from "../reducer.ts";
 import { TelemetryTailer, workspaceHash } from "../tailer.ts";
 
 export interface WorkspaceSource {
@@ -51,6 +53,7 @@ interface WorkspaceState {
 export class WorkspaceRegistry implements WorkspaceSource {
   private readonly workspaces = new Map<string, WorkspaceState>();
   private readonly clients = new Map<string, ClientLease>();
+  private readonly attentionCounts = new WeakMap<Readonly<GraphState>, number>();
   private readonly evictionListeners = new Set<(store: EventStore) => void>();
   private readonly agentDir: string;
   private readonly leaseMs: number;
@@ -173,23 +176,50 @@ export class WorkspaceRegistry implements WorkspaceSource {
   }
 
   catalog(): WorkspaceCatalog {
-    const workspaces: WorkspaceSummary[] = [...this.workspaces.values()]
-      .sort((a, b) => Number(b.clients.size > 0) - Number(a.clients.size > 0) || b.lastSeenAt - a.lastSeenAt)
-      .map((workspace) => ({
+    const ordered = this.orderedWorkspaces();
+    const workspaces: WorkspaceSummary[] = ordered.map((workspace) => {
+      const attentionCount = this.countAttention(workspace.store);
+      return {
         id: workspace.id,
         label: workspace.label,
         activeSessions: workspace.clients.size,
         lastSeenAt: workspace.lastSeenAt,
-      }));
-    const selectedDefault = this.defaultWorkspaceId && this.workspaces.has(this.defaultWorkspaceId)
-      ? this.defaultWorkspaceId
-      : workspaces[0]?.id;
+        ...(attentionCount ? { attentionCount } : {}),
+      };
+    });
+    const selectedDefault = this.defaultWorkspace(ordered[0])?.id;
     return { workspaces, ...(selectedDefault ? { defaultWorkspaceId: selectedDefault } : {}) };
   }
 
+  attentionCount(): number {
+    let total = 0;
+    for (const workspace of this.workspaces.values()) total += this.countAttention(workspace.store);
+    return total;
+  }
+
   resolve(workspaceId?: string): EventStore | undefined {
-    const id = workspaceId === undefined ? this.catalog().defaultWorkspaceId : workspaceId;
-    return id === undefined ? undefined : this.workspaces.get(id)?.store;
+    return (workspaceId === undefined ? this.defaultWorkspace() : this.workspaces.get(workspaceId))?.store;
+  }
+
+  private orderedWorkspaces(): WorkspaceState[] {
+    return [...this.workspaces.values()]
+      .sort((a, b) => Number(b.clients.size > 0) - Number(a.clients.size > 0) || b.lastSeenAt - a.lastSeenAt);
+  }
+
+  private defaultWorkspace(fallback?: WorkspaceState): WorkspaceState | undefined {
+    const selected = this.defaultWorkspaceId === undefined ? undefined : this.workspaces.get(this.defaultWorkspaceId);
+    return selected ?? fallback ?? this.orderedWorkspaces()[0];
+  }
+
+  private countAttention(store: EventStore): number {
+    // peek() ages the graph; staleness and ingestion both replace its identity when it changes.
+    const graph = store.peek();
+    let count = this.attentionCounts.get(graph);
+    if (count === undefined) {
+      count = activeAttentionCount(graph);
+      this.attentionCounts.set(graph, count);
+    }
+    return count;
   }
 
   sweepStale(): number {

@@ -25,8 +25,11 @@ test("real Pi 1.0: autostart, authenticated telemetry API, bounded UI updates an
   try {
     h = await runtimeHarness(root, entry);
     await h.bind();
-    const url = h.widgets.find((line) => line.startsWith("flow dashboard at "))?.slice("flow dashboard at ".length);
-    assert.ok(url, "the loaded extension announces the actual authenticated URL");
+    assert.deepEqual(h.widgets, [], "no permanent widget");
+    assert.deepEqual(h.notifications, [], "no automatic URL notification");
+    assert.equal(h.statuses.at(-1), "● Flow");
+    const url = await h.dashboardUrl();
+    assert.ok(url, "explicit status reports the actual authenticated URL");
     const endpoint = new URL(url);
     endpoint.pathname = "/api/snapshot";
     const withoutToken = new URL(endpoint);
@@ -78,8 +81,14 @@ test("real Pi 1.0: concurrent attachments share one service and stop cancels pen
     assert.equal(h.widgets.length, 0, "unknown subcommands do not start a hidden server");
     await command.handler("status", context);
     assert.equal(h.notifications.at(-1), "flow dashboard detached or unavailable for this run", "the session remains detached");
-    await Promise.all([command.handler("serve", context), command.handler("serve", context)]);
-    announced.push(...h.widgets.map((line) => line.slice("flow dashboard at ".length)));
+    const serve = async () => {
+      await command.handler("serve", context);
+      const url = await h!.dashboardUrl();
+      assert.ok(url);
+      announced.push(url);
+    };
+    await Promise.all([serve(), serve()]);
+    assert.equal(announced.length, 2);
     assert.equal(new Set(announced).size, 1, "concurrent calls share one listener/token");
     await command.handler("stop", context);
     for (const url of announced) assert.equal((await fetch(url)).status, 200, "shared service survives a session detach");
@@ -88,6 +97,8 @@ test("real Pi 1.0: concurrent attachments share one service and stop cancels pen
     await command.handler("stop", context);
     await pending;
     assert.equal(h.widgets.length, 0, "stop must prevent a late listening announcement");
+    assert.equal(await h.dashboardUrl(), undefined);
+    assert.equal(h.statuses.at(-1), "");
   } finally {
     // Close every announced server even if the pre-fix implementation leaked one.
     await h?.dispose();

@@ -14,7 +14,8 @@ try {
   h = await runtimeHarness(root, resolve(process.argv[2]));
   await assert.rejects(stat(join(resolve(process.argv[2]), "..", "..", "node_modules")), { code: "ENOENT" }, "the extracted package has no runtime dependency installation");
   await h.bind();
-  const url = h.widgets.find((line) => line.startsWith("flow dashboard at "))?.slice("flow dashboard at ".length);
+  assert.deepEqual(h.widgets, []);
+  const url = await h.dashboardUrl();
   assert.ok(url);
   const response = await fetch(url);
   assert.equal(response.status, 200);

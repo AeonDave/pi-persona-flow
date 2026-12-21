@@ -13,6 +13,8 @@
 .ledger-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
 .ledger-title h2 { font-size: 17px; font-weight: 600; letter-spacing: -.025em; }
 .ledger-title span, .ledger small, .usage-summary small { color: var(--muted); font: 11px/1.5 var(--mono); }
+.activity-focus { display: flex; align-items: center; gap: 8px; width: fit-content; max-width: 100%; margin-bottom: 12px; padding: 5px 8px; border-radius: 6px; background: var(--raised); color: var(--muted); font: 11px var(--mono); overflow-wrap: anywhere; }
+.activity-focus button { display: flex; flex-shrink: 0; color: var(--text); }
 .ledger > .segmented { width: fit-content; max-width: 100%; }
 .ledger .history-more { padding: 6px; }
 .ledger .eyebrow { border-bottom: 1px solid var(--edge); margin-top: 12px; }

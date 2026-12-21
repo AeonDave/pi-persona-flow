@@ -5,6 +5,7 @@
  * root, the model provider is Pi's local faux provider, and outbound fetches are
  * blocked. An optional pi-persona source entry exercises the real producer and
  * its worker/session identities against Flow's file-backed multi-stream reader.
+ * An optional third path to pi-theme-1337/src/index.ts enables the TUI bridge probe.
  *
  * Usage:
  *   node --import tsx scripts/qualify-host.mjs "C:\\...\\node_modules\\@earendil-works\\pi-coding-agent" ["D:\\...\\pi-persona\\src\\extension.ts"]
@@ -37,6 +38,9 @@ const personaArg = process.argv[3];
 const personaEntry = personaArg ? resolve(personaArg) : undefined;
 if (personaArg && !isAbsolute(personaArg)) throw new Error("Optional pi-persona extension path must be absolute.");
 if (personaEntry && !existsSync(personaEntry)) throw new Error(`pi-persona extension path does not exist: ${personaEntry}`);
+
+const themeEntry = process.argv[4];
+if (themeEntry && (!isAbsolute(themeEntry) || !existsSync(themeEntry))) throw new Error("Pass an absolute pi-theme-1337 extension path.");
 
 // Clear every Pi/provider setting before importing host or extension code. Pi receives a
 // throwaway profile and an in-memory credential store; no operator auth or telemetry is read.
@@ -131,12 +135,12 @@ function makePrivateCredentials() {
 	};
 }
 
-async function makeLoader(host, extensions, settingsManager) {
+async function makeLoader(host, extensions, settingsManager, extensionFactories = []) {
 	const loader = new host.DefaultResourceLoader({
 		cwd: workspace,
 		agentDir,
 		settingsManager,
-		additionalExtensionPaths: extensions,
+		additionalExtensionPaths: extensions, extensionFactories,
 		noContextFiles: true,
 		noSkills: true,
 		noPromptTemplates: true,
@@ -145,13 +149,13 @@ async function makeLoader(host, extensions, settingsManager) {
 	await loader.reload();
 	const state = loader.getExtensions();
 	assert.deepEqual(state.errors, [], "Installed Pi 1.10's real extension loader must load all requested extensions cleanly");
-	assert.equal(state.extensions.length, extensions.length, "Pi's real extension loader omitted or duplicated an extension");
+	assert.equal(state.extensions.length, extensions.length + extensionFactories.length, "Pi's real extension loader omitted or duplicated an extension");
 	return loader;
 }
 
-async function makeSession(host, { extensions, modelRuntime, model, label, noFlow = false }) {
+async function makeSession(host, { extensions, modelRuntime, model, label, noFlow = false, extensionFactories }) {
 	const settingsManager = host.SettingsManager.inMemory({ retry: { enabled: false }, compaction: { enabled: false } });
-	const resourceLoader = await makeLoader(host, extensions, settingsManager);
+	const resourceLoader = await makeLoader(host, extensions, settingsManager, extensionFactories);
 	const sessionManager = host.SessionManager.inMemory(workspace);
 	const { session } = await host.createAgentSession({
 		cwd: workspace,
@@ -458,6 +462,81 @@ try {
 		workerFound = true;
 	}
 
+	if (themeEntry) {
+		// Use the real theme, editor, SDK event bus and daemon. Intercept only the OS launch.
+		const { createExtension, browserLaunch } = await import("../src/extension.ts");
+		const { Container, TuiAltScreen, stripTerminalSequences, visibleWidth } = await import("@earendil-works/pi-tui");
+		const { createChatViewport } = await import(pathToFileURL(join(hostRoot, "dist/modes/interactive/chat-viewport.js")).href);
+		const launches = [], widgets = [], notices = [];
+		const statuses = new Map();
+		const frame = await makeSession(host, { extensions: [themeEntry], modelRuntime: runtime, model, label: "frame",
+			extensionFactories: [pi => createExtension(pi, { launch: target => launches.push(target) })] });
+		let editor, factory, footer, input;
+		const { promise: painted, resolve: onPaint } = Promise.withResolvers();
+		const terminal = {
+			rows: 24, columns: 100, hideCursor() {}, showCursor() {}, stop() {},
+			start(onInput) { input = onInput; },
+			write(data) { if (data.includes("Flow")) onPaint(); },
+		};
+		const tui = new TuiAltScreen(terminal, false, undefined, { copyOnSelect: false });
+		const theme = { name: "1337", fg: (_role, text) => text };
+		const uiContext = {
+			theme, setTitle() {}, setHeader() {}, setHiddenThinkingLabel() {}, setWorkingVisible() {},
+			setStatus(key, value) { if (value === undefined) statuses.delete(key); else statuses.set(key, value); },
+			setWidget(key, value) { if (value && key === "flow") widgets.push(key); },
+			notify(text) { notices.push(text); },
+			setFooter(make) {
+				footer?.dispose?.();
+				footer = make?.(tui, theme, { getGitBranch: () => null, onBranchChange: () => () => {}, getExtensionStatuses: () => statuses });
+			},
+			setEditorComponent(make) {
+				factory = make;
+				editor = make?.(tui, { borderColor: text => text, selectList: {} }, { matches: () => false });
+			},
+			getEditorComponent: () => factory,
+		};
+		await frame.session.bindExtensions({ mode: "tui", uiContext });
+		const lines = editor.render(100).map(line => stripTerminalSequences(line));
+		assert.equal(statuses.get("flow"), "● Flow");
+		assert.deepEqual(widgets, []);
+		assert.ok(![...lines, ...notices].some(text => text.includes("?token=")));
+		const y = lines.length - 1, x = lines[y].indexOf("Flow ↗");
+		assert.ok(x > 0 && lines[y].includes("╰"), "missing bottom-right Flow control");
+		assert.equal(launches.length, 0);
+		// Feed real SGR press/release pairs. A direct handleMouse call would not
+		// prove Pi dispatches bottom-border clicks to the framed editor.
+		const slots = Array.from({ length: 7 }, () => new Container());
+		const [document, pendingMessages, status, widgetsAbove, editorBox, widgetsBelow, footerBox] = slots;
+		for (const slot of slots) tui.addChild(slot);
+		editorBox.addChild(editor);
+		footerBox.addChild(footer);
+		tui.setLayoutRoot(createChatViewport({ document, pendingMessages, status, widgetsAbove, editor: editorBox, widgetsBelow, footer: footerBox }).root);
+		const col = visibleWidth(lines[y].slice(0, x)) + 1;
+		const click = () => {
+			const sgr = "\x1b[<0;" + col + ";" + terminal.rows;
+			input(sgr + "M");
+			input(sgr + "m");
+		};
+		let timeout;
+		try {
+			tui.start();
+			await Promise.race([painted, new Promise((_, reject) => {
+				timeout = setTimeout(() => reject(Error("Flow frame did not paint")), 3000);
+			})]);
+			click();
+			assert.equal(launches.length, 1, 'Expected exactly one OS launch after the mouse gesture');
+			assert.deepEqual(launches, [browserLaunch(process.platform, dashboardUrl, workspaceHash(workspace))]);
+			const runner = frame.session.extensionRunner;
+			await runner.getCommand("dashboard").handler("stop", runner.createCommandContext());
+			click();
+			assert.equal(launches.length, 1, "a stale frame reopened a detached viewer");
+			assert.ok(!editor.render(100).join("").includes("Flow"));
+		} finally {
+			clearTimeout(timeout);
+			tui.stop();
+		}
+	}
+
 	const authorizedSnapshot = await snapshotFrom(apiUrl);
 	const piPersonaStreams = Object.keys(authorizedSnapshot.state.lastSeq).filter((key) => key.startsWith("pi-persona::"));
 	assert.equal(piPersonaStreams.length >= 2, Boolean(personaEntry), "Snapshot stream cursors do not match the actual producer sessions");
@@ -470,6 +549,7 @@ try {
 		version: hostPackage.version,
 		checks: {
 			installedPi110ExtensionLoader: true,
+			...(themeEntry ? { flowFrameClick: true } : {}),
 			headlessDefaultAutostart: true,
 			headlessStdoutClean: true,
 			tokenizedDashboardPageAndApi: true,

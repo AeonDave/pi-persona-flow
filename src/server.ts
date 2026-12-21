@@ -55,6 +55,8 @@ export interface FlowServerOptions {
 export interface FlowControlPlane {
   register(value: unknown): { workspaceId: string };
   heartbeat(clientId: string): boolean;
+  /** Raw count across retained workspaces, reported only on successful private heartbeats. */
+  attentionCount?(): number;
   unregister(clientId: string): boolean;
   ingest(clientId: string, events: readonly unknown[]): { accepted: number; rejected: number };
 }
@@ -289,9 +291,9 @@ async function handleControlRequest(
       return send(res, 400, "clientId must be a bounded non-empty string", "text/plain; charset=utf-8");
     }
     if (pathname === "/internal/heartbeat") {
-      return plane.heartbeat(body.clientId)
-        ? sendJson(res, { ok: true })
-        : send(res, 404, "Client registration not found", "text/plain; charset=utf-8");
+      if (!plane.heartbeat(body.clientId)) return send(res, 404, "Client registration not found", "text/plain; charset=utf-8");
+      const attentionCount = plane.attentionCount?.();
+      return sendJson(res, { ok: true, ...(attentionCount ? { attentionCount } : {}) });
     }
     if (pathname === "/internal/unregister") {
       plane.unregister(body.clientId);

@@ -162,7 +162,7 @@ export function GraphCanvas({ graph, review, selected, onSelect, samples }: Prop
   }, [layout, size, review, selected]);
 
   useEffect(() => {
-    if (selected) viewport.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (selected) viewport.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView?.({ block: "center", inline: "nearest" });
   }, [selected, size.width]);
 
   const bottoms = new Map<string, number>();

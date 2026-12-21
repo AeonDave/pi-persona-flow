@@ -35,7 +35,7 @@ pi install git:github.com/AeonDave/pi-persona-flow
 For a reproducible install of this stable release, pin the tag:
 
 ```bash
-pi install git:github.com/AeonDave/pi-persona-flow@v0.3.2
+pi install git:github.com/AeonDave/pi-persona-flow@v0.4.0
 ```
 
 Restart Pi or run `/reload`. Flow attaches to one shared local service automatically,
@@ -70,16 +70,17 @@ The old `--flow` flag and `PI_PERSONA_FLOW_AUTOSTART` setting are no longer used
 This does **not** disable another plugin's telemetry producer: an enabled viewer can still
 read its compatible workspace logs. It is a viewer opt-out, not a telemetry privacy switch.
 
-Pi keeps a clickable line above the editor:
+In interactive Pi, Flow shows **● Flow** in the standard footer without putting the launch
+URL above your prompt. With a compatible [pi-theme-1337](https://github.com/AeonDave/pi-theme-1337)
+frame, left-click **● Flow ↗** on the lower-right border to open this workspace in the shared
+dashboard. **◌ Flow** means reconnecting and **! Flow** means unavailable; neither opens a
+browser. If the terminal does not forward mouse events, the frame is too narrow or another
+theme owns it, use `/dashboard`. Neither extension requires the other.
 
-```text
-flow dashboard at http://127.0.0.1:7874/?token=Ab0T
-```
-
-Use that link, or `/dashboard status`. A bare `http://127.0.0.1:7874` loads the page but
-cannot authenticate the API. The random, case-sensitive launch code is retained across service
-restarts, so an open dashboard can reconnect automatically. If another process takes its port,
-Flow announces a new URL in Pi.
+Use `/dashboard status` to reveal the authenticated link on demand. A bare
+`http://127.0.0.1:7874` loads the page but cannot authenticate the API. The random,
+case-sensitive launch code is retained across service restarts, so an open dashboard can
+reconnect automatically. If the port changes, the next click uses the new address.
 
 Default port: `7874`; set `PI_PERSONA_FLOW_PORT` to override it (`0` asks the OS for a port).
 When pi-persona is installed, Flow also reads its version-1 `persona/settings.json` preferences
@@ -88,7 +89,7 @@ port and `flowIdleMs` (50–60,000; default 60,000) selects the desired idle gra
 `PI_PERSONA_FLOW_PORT` and `PI_PERSONA_FLOW_IDLE_MS` environment variables override saved values.
 `flowEnabled: false` disables automatic attachment, not an explicit `/dashboard serve`; `--no-flow`
 always opts that Pi run out. Port and idle choices apply only when a new shared service starts,
-never to one already running. If the requested port is occupied, Flow chooses an available loopback port and announces it.
+never to one already running. If the requested port is occupied, Flow chooses an available loopback port.
 Simultaneous starts elect **one detached service per Pi agent directory**, with one URL and
 launch code. Closing the first Pi, or running `/dashboard stop`, does not stop the others.
 On first startup, the service allows up to 15 seconds for its first authenticated client; this lets
@@ -98,8 +99,8 @@ An open dashboard keeps the service alive and can review retained work. No OS-wi
 Delegated workers do not attach as extra supervisors. Headless autostart announces its URL on
 stderr, keeping JSON/RPC/print stdout clean. Flow automatically retries failed startup and lost
 connections with bounded backoff, starting a replacement service when needed. No recovery command
-is required; `/dashboard serve` requests an immediate attempt. The Pi footer shows connection state
-and restores the dashboard link after recovery. Pending live events stay within a bounded buffer;
+is required; `/dashboard serve` requests an immediate attempt. The Pi footer reflects connection state
+and the optional frame action becomes available again after recovery. Pending live events stay within a bounded buffer;
 overflow is reported, and compatible file-backed history remains available after reconnecting.
 
 Each workspace has a separate event store, file tailer, replay cursor and graph. Changing it
@@ -116,20 +117,46 @@ other workspace's own data, select it in the menu after one of its Pi sessions a
 
 ## Reading a session
 
-1. Choose a workspace at the top. Its active-session count measures attached Pi clients;
-   the topology counts reporting streams, including other producers. The numbers can differ.
+1. The header counts **all attached Pi sessions** across this profile's workspaces,
+   including sessions without a telemetry producer. The workspace menu shows the count
+   per workspace. Opening from a particular session does not filter to that session.
+   **Streams** counts reporting streams in the selected graph, including other producers.
+   Filtering the graph or entering replay does not change the live attachment count.
 2. **Scope** narrows the graph by instance, persona or message channel. Use the search field
    to find a session, worker or tool by name or ID, or a worker by model. Enter opens the
    first match; Escape clears the query. On a phone, use the left panel button.
-3. **Needs attention** keeps waiting agents, high context (85% or more), failed calls
-   and their owners. A failed tool is not a failed agent. Counts follow the current scope.
-   Select an alert in the inspector to jump directly to it; use the parent link to walk back.
+3. **Needs attention** opens the alert center and isolates affected branches on the map.
+   The first number is unacknowledged in this scope. A **+N** means other workspaces
+   have live signals. Select a workspace in the panel to inspect its own alerts.
 4. **Review** freezes the latest 120 positions. Step with the arrows or scrub the slider.
    Completed sessions remain inspectable. A scope missing at an earlier position is marked
    **Not present** rather than silently broadened. The event label describes the selected position,
    not the newest event. A partial-replay notice warns about missing sequences or a full
    5,000-event history window: an older node may no longer be reconstructible.
    Returning to **Live** stops playback and catches up. Escape closes an open panel.
+
+## Reading alerts
+
+- **Active** prioritizes failed agents, agents explicitly waiting for a supervisor,
+  context pressure (90% or more), failed/rejected deliveries and repeated tool failures.
+  For a wait, the elapsed time uses the latest recorded signal from that stream.
+- **Trace** follows the exact agent and its calls or the group of failed calls. **Traffic**
+  follows a specific message or a worker's exact Intercom endpoint, never a guessed alias.
+  **Usage** selects the reporting session. **Locate** returns to the map and centers the
+  node or the call's owner. **Inspect** shows retained details. Reply or intervene in Pi,
+  not in this viewer.
+- The check mark moves an active item to **Acknowledged**. Restore it with the undo arrow.
+  This is a local reading list (up to 2,048 marks in this tab, cleared on reload); it
+  does not resolve work, change another viewer or send data to Pi. A new episode
+  reappears. The terminal badge and other-workspace counts show raw active signals,
+  including any already viewed here, because acknowledgment never leaves the tab.
+- **History** includes isolated tool failures, past waits, earlier context pressure and
+  offline streams. Two failed calls of the same tool for the same owner form one alert;
+  another failure refreshes it. A successful call in that group or a terminal worker
+  retires it. No single failed call means its agent failed. History is bounded by the
+  retained events and entities, not a record of every past incident.
+- During replay, **Recorded signals** follows only the frozen prefix, with no live
+  cross-workspace summaries and no acknowledgment controls.
 
 ## Map, Trace, Traffic and Usage
 
@@ -263,12 +290,14 @@ temporary profile.
 For the installed Pi 1.10.0 host (optional second path loads the current pi-persona producer):
 
 ```bash
-node --import tsx scripts/qualify-host.mjs <absolute-pi-package-root> [<absolute-pi-persona-extension-path>]
+node --import tsx scripts/qualify-host.mjs <absolute-pi-package-root> [<absolute-pi-persona-extension-path> [<absolute-pi-theme-1337-entry>]]
 ```
 
 This uses temporary profiles and a local synthetic model, not cloud credentials. It checks
 default startup, `--no-flow`, clean headless stdout, authenticated HTTP and actual multi-session
-producer/worker telemetry. It is host-integration proof, not a live-provider quality test.
+producer/worker telemetry. Pass the optional theme's `src/index.ts` as the third path to
+exercise the real framed editor and event bus with a test UI and an intercepted OS launch.
+It is host-integration proof, not a live-provider quality test.
 
 After packing and extracting into a temporary directory, run
 `node --import tsx scripts/qualify-package.ts <package>/src/extension.ts` from this checkout to

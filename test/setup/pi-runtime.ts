@@ -75,6 +75,13 @@ export async function runtimeHarness(root: string, extensionPath: string, factor
     return {
       cwd, agentDir, eventBus, session, faux, ui, notifications, statuses, widgets,
       bind: () => session.bindExtensions({ mode: "rpc", uiContext: ui }),
+      dashboardUrl: async () => {
+        const runner = session.extensionRunner!;
+        const before = notifications.length;
+        await runner.getCommand("dashboard")!.handler("status", runner.createCommandContext());
+        const prefix = "flow dashboard at ";
+        return notifications.slice(before).find(text => text.startsWith(prefix))?.slice(prefix.length);
+      },
       dispose: async () => {
         try { await session.extensionRunner?.emit({ type: "session_shutdown", reason: "quit" }); }
         finally {

@@ -6,7 +6,14 @@ import { traceRows } from "./observations";
 import { endpoint, formatDuration, formatTime, type EntityId } from "./presentation";
 import { StatusDot } from "./Inspector";
 
-type Props = { graph: GraphState; selected?: EntityId; onSelect: (entity: EntityId) => void };
+type ActivityFocus = { entity: EntityId; messageKey?: string; toolKeys?: readonly string[] };
+type Props = { graph: GraphState; selected?: EntityId; onSelect: (entity: EntityId) => void; focus?: ActivityFocus; onClearFocus?: () => void };
+
+function FocusChip({ focus, onClearFocus }: { focus?: ActivityFocus; onClearFocus?: () => void }) {
+  return focus ? <div className="activity-focus">Focused: {focus.entity.type} · {focus.entity.key}
+    {onClearFocus && <button aria-label="Clear activity focus" onClick={onClearFocus}><X size={14} /></button>}
+  </div> : null;
+}
 const wakeTools = new Map([["monitor", Radar], ["script", SquareTerminal], ["timer", Clock3]]);
 const step = 60;
 
@@ -38,21 +45,39 @@ function JobReceipts({ graph, scoped }: { graph: GraphState; scoped: boolean }) 
   </section>;
 }
 
-export function TraceView({ graph, selected, onSelect, scoped }: Props & { scoped: boolean }) {
+export function TraceView({ graph, selected, onSelect, scoped, focus, onClearFocus }: Props & { scoped: boolean }) {
   const [filter, setFilter] = useState("All");
   const [limit, setLimit] = useState(step);
   const rows = useMemo(() => traceRows(graph), [graph]);
-  const filtered = rows.filter(({ entity, label }) => filter === "All" || (filter === "Agents" ? entity.type === "agent"
-    : entity.type === "tool" && (filter === "Tools" || wakeTools.has(label))));
+  const focusedTools = useMemo(() => focus?.entity.type === "tool" ? new Set(focus.toolKeys ?? [focus.entity.key]) : undefined, [focus]);
+  const filtered = rows.filter(({ entity, label }) => {
+    if (focus) {
+      const target = focus.entity;
+      if (target.type === "agent") {
+        if (!(entity.type === "agent" && entity.key === target.key) &&
+            !(entity.type === "tool" && graph.tools[entity.key]?.agentKey === target.key)) return false;
+      } else if (target.type === "tool") {
+        const selectedTool = graph.tools[target.key];
+        if (!selectedTool || entity.type !== "tool" || !focusedTools?.has(entity.key)
+          || graph.tools[entity.key]?.agentKey !== selectedTool.agentKey) return false;
+      } else if (target.type === "instance") {
+        const item = entity.type === "agent" ? graph.agents[entity.key] : graph.tools[entity.key];
+        if (!item || entityKey(item.producerId, item.sessionId) !== target.key) return false;
+      } else return false;
+    }
+    return filter === "All" || (filter === "Agents" ? entity.type === "agent"
+      : entity.type === "tool" && (filter === "Tools" || wakeTools.has(label)));
+  });
   const length = Math.max(1, graph.events.length - 1);
   return <div className="ledger" aria-label="Execution trace">
-    <div className="ledger-title"><h2>Execution trace</h2><span>{filtered.length} rows</span></div>
+    <div className="ledger-title"><h2>Execution trace</h2><span>{filtered.length} {filtered.length === 1 ? "row" : "rows"}</span></div>
+    <FocusChip focus={focus} onClearFocus={onClearFocus} />
     <div className="segmented" role="group" aria-label="Trace type">
       {["All", "Agents", "Tools", "Background"].map(name => <button key={name} aria-pressed={name === filter}
         onClick={() => { setFilter(name); setLimit(step); }}>{name}</button>)}
     </div>
     <p className="empty-small">{filter === "Background" ? "Monitor, script and timer calls. A finished call does not mean the job ended." : "Latest observations first. Bars join recorded events, not elapsed time."}</p>
-    {filter === "Background" && <JobReceipts graph={graph} scoped={scoped} />}
+    {filter === "Background" && !focus && <JobReceipts graph={graph} scoped={scoped} />}
     <div className="trace-row eyebrow"><span>Activity</span><span>First → latest</span><span>Status</span></div>
     {filtered.slice(0, limit).map(({ label, owner, entity, status, last, start, duration }) => {
       const Icon = entity.type === "agent" ? Bot : wakeTools.get(label) ?? Terminal;
@@ -76,14 +101,26 @@ function Endpoint({ side, message, graph, onSelect }: Props & { side: "from" | "
     : <code title={`Unresolved endpoint: ${label}`}>{label}</code>;
 }
 
-export function TrafficView({ graph, onSelect }: Props) {
+export function TrafficView({ graph, onSelect, focus, onClearFocus }: Props) {
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(step);
   const match = query.trim().toLowerCase();
-  const rows = graph.messages.filter(m => !match || [m.id, m.kind, m.channel, m.status, m.from, m.to, m.wireId, m.replyTo,
-    m.sessionId, endpoint(graph, m, "from").label, endpoint(graph, m, "to").label].some(value => value?.toLowerCase().includes(match))).reverse();
+  const rows = graph.messages.filter(m => {
+    if (focus) {
+      const target = focus.entity;
+      if (focus.messageKey !== undefined && m.key !== focus.messageKey) return false;
+      if (target.type === "agent") {
+        if (m.channel !== "intercom" || (m.fromKey !== target.key && m.toKey !== target.key)) return false;
+      } else if (target.type === "instance") {
+        if (entityKey(m.producerId, m.sessionId) !== target.key) return false;
+      } else return false;
+    }
+    return !match || [m.id, m.kind, m.channel, m.status, m.from, m.to, m.wireId, m.replyTo,
+      m.sessionId, endpoint(graph, m, "from").label, endpoint(graph, m, "to").label].some(value => value?.toLowerCase().includes(match));
+  }).reverse();
   return <div className="ledger" aria-label="Message routes">
-    <div className="ledger-title"><h2>Message routes</h2><span>{rows.length} observations</span></div>
+    <div className="ledger-title"><h2>Message routes</h2><span>{rows.length} {rows.length === 1 ? "observation" : "observations"}</span></div>
+    <FocusChip focus={focus} onClearFocus={onClearFocus} />
     <label className="search-box"><Search size={16} /><input type="search" value={query} aria-label="Search traffic"
       placeholder="Endpoint, status, wire or reply ID…" onKeyDown={event => {
         if (event.key === "Escape" && query) { setQuery(""); event.stopPropagation(); }
@@ -113,7 +150,9 @@ export function TrafficView({ graph, onSelect }: Props) {
         </details>
       </article>;
     })}
-    {!rows.length && <p className="empty-small">No message observations match this view.</p>}
+    {!rows.length && <p className="empty-small">{focus?.entity.type === "agent" && !match
+      ? "No Intercom route matches this exact worker ID in the current scope. Check the owning session in Pi."
+      : "No message observations match this view."}</p>}
     <More count={rows.length} limit={limit} expand={() => setLimit(limit + step)} />
   </div>;
 }

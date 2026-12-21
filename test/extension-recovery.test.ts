@@ -5,7 +5,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { SERVICE_DESCRIPTOR_FILE, SERVICE_DIRECTORY, type SharedServiceDescriptor } from "../shared/workspaces.ts";
-import { createExtension, workspaceHash } from "../src/extension.ts";
+import { browserLaunch, createExtension, workspaceHash } from "../src/extension.ts";
 import type { TelemetrySnapshot } from "../src/event-store.ts";
 
 const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
@@ -30,7 +30,7 @@ function mockPi(cwd: string) {
   const statuses: Array<string | undefined> = [];
   const notices: string[] = [];
   const ctx = {
-    cwd, hasUI: true, sessionManager: { getSessionId: () => "extension-recovery-session" },
+    cwd, hasUI: true, mode: "tui", sessionManager: { getSessionId: () => "extension-recovery-session" },
     ui: {
       setWidget: (_key: string, value: string[] | undefined) => { widgets.push(value); },
       setStatus: (_key: string, value: string | undefined) => { statuses.push(value); },
@@ -47,9 +47,13 @@ function mockPi(cwd: string) {
       return () => { handlers.delete(fn); if (!handlers.size) subscriptions.delete(name); };
     } },
   } as unknown as ExtensionAPI;
-  createExtension(api, { heartbeatMs: 25, flushMs: 5, retryMs: 250 });
+  const launches: ReturnType<typeof browserLaunch>[] = [];
+  createExtension(api, { heartbeatMs: 25, flushMs: 5, retryMs: 250, launch: target => { launches.push(target); } });
   return {
-    widgets, statuses, notices, subscriptions,
+    widgets, statuses, notices, subscriptions, launches,
+    click() {
+      for (const handler of subscriptions.get("pi-persona-flow:open") ?? []) handler({ version: 1, sessionId: ctx.sessionManager.getSessionId() });
+    },
     start: () => lifecycle.get("session_start")!({}, ctx),
     stop: () => lifecycle.get("session_shutdown")!({}, ctx),
     emit: (seq: number) => {
@@ -103,13 +107,17 @@ test("a live Pi attachment automatically replaces a crashed daemon and delivers 
     extension.emit(1);
     await until(async () => (await snapshot(first, cwd)).cursor === 1, "initial bus event ingestion");
     const initialStatus = extension.statuses.at(-1);
-    assert.ok(initialStatus?.includes(new URL(first.url).host));
-    assert.deepEqual(extension.widgets.at(-1), [`flow dashboard at ${first.url}`]);
+    assert.equal(initialStatus, "● Flow");
+    assert.deepEqual(extension.widgets, []);
+    assert.deepEqual(extension.launches, []);
 
     // This PID comes only from the descriptor beneath this exact fixture profile.
     process.kill(first.pid, "SIGKILL");
     await until(() => !processIsAlive(first.pid), "the owned crashed process to exit");
     await until(() => extension!.statuses.at(-1) !== initialStatus, "outage detection");
+    assert.equal(extension.statuses.at(-1), "◌ Flow · reconnecting");
+    extension.click();
+    assert.deepEqual(extension.launches, []);
     extension.emit(2);
     extension.emit(3);
 
@@ -136,8 +144,11 @@ test("a live Pi attachment automatically replaces a crashed daemon and delivers 
       const current = await snapshot(first, cwd);
       return current.cursor === 2 && Object.values(current.state.instances).some((instance) => instance.displayName === "bus-event-3");
     }, "bus-only outage events to reach the replacement without a command");
-    await until(() => extension!.widgets.at(-1)?.[0] === `flow dashboard at ${replacement!.url}`, "the UI widget to show the recovered URL");
-    assert.ok(extension.statuses.at(-1)?.includes(new URL(replacement.url).host), "Recovered footer must use the current daemon address");
+    await until(() => extension!.statuses.at(-1) === "● Flow", "the frame action to recover automatically");
+    assert.deepEqual(extension.widgets, []);
+    assert.deepEqual(extension.launches, [], "recovery must not replay a missed click");
+    extension.click();
+    assert.deepEqual(extension.launches, [browserLaunch(process.platform, replacement.url, workspaceHash(cwd))]);
     assert.ok(!extension.notices.some((notice) => /Run \/dashboard serve/.test(notice)), "Automatic recovery must not request operator intervention");
   } finally {
     try {

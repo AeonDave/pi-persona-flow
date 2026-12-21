@@ -4,6 +4,8 @@ export interface WorkspaceSummary {
   label: string;
   activeSessions: number;
   lastSeenAt: number;
+  /** Active attention items in this workspace; omitted when zero or unavailable. */
+  attentionCount?: number;
 }
 
 export interface WorkspaceCatalog {

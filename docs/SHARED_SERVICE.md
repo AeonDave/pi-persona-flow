@@ -24,6 +24,7 @@ agent-dir resolution happens in the Pi adapter (explicit Pi profile, then `PI_AG
 service. It never accepts an arbitrary agent directory from a browser request.
 
 - `GET /api/workspaces`: browser-authenticated `WorkspaceCatalog`, no paths/control secrets.
+  Optional `attentionCount` on a workspace is an aggregate only, never foreign graph details.
 - `GET /api/snapshot?workspace=<id>`: only that workspace's EventStore and cursor.
 - `GET /api/stream?workspace=<id>&after=<cursor>&streamEpoch=<epoch>`: only that workspace's
   snapshots/deltas. Shared-service snapshots carry an independent public `streamEpoch`; SSE event
@@ -38,6 +39,10 @@ service. It never accepts an arbitrary agent directory from a browser request.
 - `GET /internal/status`: private control authentication, returns `{ protocol: 1, serviceId }`.
 - `POST /internal/register`: body `WorkspaceRegistration`, returns `{ workspaceId }`.
 - `POST /internal/heartbeat`: body `{ clientId }`; unknown registration returns 404.
+  A successful heartbeat may also return the aggregate `attentionCount` across retained
+  workspaces. Omission (including older services) displays no badge. No new polling loop.
+  Counts use the same live rules as the viewer, cached by graph identity. Browser-only
+  acknowledgments are never written back or included in the service protocol.
 - `POST /internal/unregister`: body `{ clientId }`, idempotent.
 - `POST /internal/ingest`: body `{ clientId, events }`; independently validate each event and reject
   foreign-workspace data. This forwards compatible bus-only producers as well as immediate file
@@ -58,7 +63,7 @@ owners fail closed with a bounded actionable diagnostic. No broad process killin
 A separate private, atomic 0600 `<agentDir>/persona-flow/service-v1/browser.json` binding
 retains the browser launch code, desired port and actual bound loopback port across daemon replacements.
 With an unchanged desired port, a new daemon prefers this port and code so already-open browser pages keep their authenticated URL;
-if the port has been taken, normal loopback port fallback supplies a new URL which Pi announces.
+if the port has been taken, normal loopback port fallback supplies a new URL available through `/dashboard status`.
 The browser binding is not control authentication: each daemon creates a fresh service ID and
 private control token. Malformed saved bindings are rejected rather than used as authentication data.
 
@@ -76,8 +81,8 @@ register after cancellation; an already-started shared service can exit through 
 Backend API: `startSharedService({ agentDir, port, ...testLimits })` resolves a descriptor plus
 `close()` and `clientCount()`; it starts one multiplexing HTTP server. The entrypoint persists the
 descriptor and awaits the service lifecycle. Client API:
-`connectFlowService({ agentDir, cwd, sessionId, port?, idleMs?, signal? })` returns
-`{ url, workspaceId, heartbeat(): Promise<void>, publish(events: readonly unknown[]): Promise<void>, close(): Promise<void> }`.
+`connectFlowService({ agentDir, cwd, sessionId, port?, idleMs?, signal? })` exposes
+`{ url, workspaceId, heartbeat(): Promise<number | void>, publish(events: readonly unknown[]): Promise<void>, close(): Promise<void> }`.
 Close unregisters only that client, never kills the shared service. A 404 heartbeat re-registers a
 still-live attachment. Transport failures are non-fatal to Pi. Failed startup, heartbeat or bus delivery
 starts automatic reconnection with bounded exponential backoff; no operator command is required for
@@ -85,8 +90,8 @@ ordinary service loss. Reconnection uses the same authenticated discovery and st
 first attachment, so it can reuse a live daemon or start a replacement without taking ownership of its
 lifetime. `/dashboard serve` can request an immediate attempt. Pending attachments and recovery share
 one connection attempt; stop, shutdown and session replacement cancel scheduled retries, invalidate
-late callbacks and close late connections. The Pi footer reports the interruption and restores the
-current authenticated link when connected.
+late callbacks and close late connections. The Pi footer reports the interruption without
+publishing an authenticated link into the interactive editor.
 
 The Pi adapter batches bus delivery behind one in-flight request. Queued and in-flight events share
 one outstanding budget of 256 events / 1 MiB. An ambiguous delivery is retried with identical event
@@ -142,6 +147,14 @@ shared page once with `/dashboard`, then leave it connected. `/dashboard stop` d
 and cancels its automatic recovery; `serve` reattaches it unless `--no-flow` was supplied.
 `/dashboard status` prints the shared URL. Explicit browser launches add the calling
 workspace hash to that URL; the descriptor, token and shared listener remain unchanged.
+
+Optional TUI bridge: the native `flow` status is `● Flow` (ready; optional ` · N alert` or ` · N alerts`),
+`◌ Flow · reconnecting` or `! Flow · unavailable`; detachment clears it. A compatible frame
+may emit `pi-persona-flow:open` on Pi's in-process extension bus with
+`{ version: 1, sessionId }` on a user click. Only a healthy, matching TUI attachment handles
+it, using its own current URL. The event cannot attach, choose a URL, or filter by session.
+No browser credentials go through the status or event. As with other Pi extensions, this
+assumes trusted in-process plugins; the event is not an authentication boundary.
 
 The browser polls the small catalog every 2 seconds, preserves a valid workspace URL selection,
 and resets graph, filters, replay, selection and cursor on switching. Abort previous snapshot requests,

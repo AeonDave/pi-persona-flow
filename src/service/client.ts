@@ -37,7 +37,7 @@ export interface ConnectFlowServiceOptions {
 export interface FlowServiceClient {
 	url: string;
 	workspaceId: string;
-	heartbeat(): Promise<void>;
+	heartbeat(): Promise<number | void>;
 	publish(events: readonly unknown[]): Promise<void>;
 	close(): Promise<void>;
 }
@@ -112,6 +112,11 @@ export async function connectFlowService(options: ConnectFlowServiceOptions): Pr
 				return;
 			}
 			if (response.status !== 200) throw privateStatusError("heartbeat", response.status);
+			const value = response.value;
+			const count = value && typeof value === "object" && !Array.isArray(value)
+				? (value as Record<string, unknown>).attentionCount
+				: undefined;
+			return typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : 0;
 		},
 		publish: async (events) => {
 			if (closed) throw new Error("Flow client is closed");

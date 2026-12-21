@@ -2,28 +2,32 @@
 
 ## Unreleased
 
-- Qualify the current Persona producer and Pi 1.10 together on Node 26 in CI, in addition
-  to the three-platform Node 22.19.0 checks. Update setup-node to 7.2.0 and jsdom to
-  29.1.1. Keep React and its renderer on matching versions.
+## [0.4.0](https://github.com/AeonDave/pi-persona-flow/compare/v0.3.2...v0.4.0) - 2026-12-21
 
-- Add directed, selectable communication context, execution traces, searchable message
-  routes and Pi usage by session/source. Show job receipts separately from call status.
-  Only bounded, structured observations enter the viewer; no session-file backfill.
-- Override the development host's semver pin for GHSA-rfgr-cjwv-66j6.
-
-- Redesign the read-only dashboard with searchable sessions, a scoped attention list,
-  responsive navigation and a keyboard-accessible graph. Paint only the visible connectors.
-- Review stopped sessions, step between events and flag incomplete history. Keep replay
-  isolated from future events and browser workspace changes. Unknown context is not zero.
-- Scope peer identity to its producer. Avoid mistaking tool IDs for traffic endpoints.
+- Replace the permanent URL widget with compact connection status and optional
+  one-click access from the pi-theme-1337 frame. Count attached Pi sessions across
+  all workspaces separately from the graph’s filtered streams.
+- Open the read-only alert center to locate affected nodes, follow an exact trace,
+  route or session, and acknowledge items in this tab. Group repeated failures and
+  show counts from other workspaces without importing their graphs.
+- **Map:** explore a keyboard-accessible graph with directed Intercom and Exocom
+  routes, search, an attention filter and optional finished workers. Inspect critic
+  outcomes and reported per-round counts without exposing drafts or findings.
+- **Trace:** inspect retained agent and tool activity in recorded order. Background
+  receipts show scheduled times, deadlines or sampled outcomes, not inferred completion.
+- **Traffic:** search message observations by endpoint, status, wire ID or reply ID.
+  Keep unknown handles unresolved and scope peer identities to their producer.
+- **Usage:** see reported tokens, cache reads and writes, and USD costs by Pi session
+  and source. Mark partial pricing. Usage and job observations are bounded, live-only
+  inputs with no session-file backfill.
+- Review stopped sessions, step through a frozen replay and flag missing history.
+  Preserve unknown context and agent outcomes instead of assuming zero or success.
 - Honor the explicit Pi profile and open the current workspace from `/dashboard`.
-  Close streams on workspace eviction, invalidate stale cursors and protect unread log
-  history from out-of-order bus delivery during startup.
-- Refresh the web toolchain and scoped development dependencies. Keep Pi 1.0 SDK coverage
-  and separately qualify Pi 1.10.0, including an optional real producer fixture.
-
-- Display producer-reported critic outcomes and optional per-round counts in the existing
-  node inspector. Replay follows the selected position. No workflow commands or execution.
+  Close streams on workspace eviction, invalidate stale cursors and protect unread
+  log history from out-of-order delivery during startup.
+- Refresh the web toolchain, align React and React DOM, and override the development
+  host's semver pin for GHSA-rfgr-cjwv-66j6. Qualify Pi 1.10 with a pinned Persona
+  producer on Node 26 alongside the Pi 1.0 / Node 22.19.0 compatibility tests.
 
 ## [0.3.2](https://github.com/AeonDave/pi-persona-flow/compare/v0.3.1...v0.3.2) - 2026-10-21
 

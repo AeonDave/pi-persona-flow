@@ -3,6 +3,8 @@ import {
   Activity, AlertTriangle, Bot, ChartGantt, ChevronDown, Coins, Folder, GitFork, Layers, MessagesSquare, Network, PanelLeft, PanelRight, Radio, Server, Terminal, X,
 } from "lucide-react";
 import { GraphCanvas } from "./GraphCanvas";
+import { AttentionCenter, type Destination } from "./Attention";
+import type { AttentionItem } from "../../src/attention";
 import { TraceView, TrafficView } from "./Activity";
 import { UsageSummary, UsageView } from "./Usage";
 import { usageSamples } from "./observations";
@@ -33,13 +35,27 @@ function WorkspaceMenu({ workspaces, selectedWorkspaceId, selectWorkspace }: Das
 
 const views = { Map: Network, Trace: ChartGantt, Traffic: MessagesSquare, Usage: Coins };
 
-function Workspace(props: DashboardState) {
+type AttentionState = {
+  startInCenter: boolean;
+  reviewed: ReadonlySet<string>;
+  mark: (id: string) => void;
+  openWorkspace: (id: string) => void;
+};
+
+function Workspace(props: DashboardState & AttentionState) {
   const [view, setView] = useState<keyof typeof views>("Map");
-  const { graph, connection, error, selectedWorkspaceId } = props;
-  const { filters, setFilters, selected, setSelected, playing, setPlaying, cursor, setCursor } = useWorkspaceViewState(selectedWorkspaceId);
+  const [focus, setFocus] = useState<AttentionItem>();
+  const centerButton = useRef<HTMLButtonElement>(null);
+  const { graph, connection, error, selectedWorkspaceId, workspaces } = props;
+  // An empty catalog is also the initial state; don't present it as a measured zero.
+  const activeSessions = workspaces.length ? workspaces.reduce((total, workspace) => total + workspace.activeSessions, 0) : undefined;
+  const { filters, setFilters, selected, setSelected, playing, setPlaying, cursor, setCursor } = useWorkspaceViewState(selectedWorkspaceId, props.startInCenter);
+  const center = filters.attention === "attention";
+  const setCenter = (open: boolean) => setFilters(current => ({ ...current, attention: open ? "attention" : "all" }));
   const [includeFinished, setIncludeFinished] = useState(false);
   const [navigatorOpen, setNavigatorOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(() => typeof window !== "undefined" && window.matchMedia("(min-width: 1101px)").matches);
+  const seek = useCallback((position?: number) => { setFocus(undefined); setCursor(position); }, [setCursor]);
   const togglePlay = useCallback(() => setPlaying(value => !value), [setPlaying]);
   const inspectorButton = useRef<HTMLButtonElement>(null);
   const scopeButton = useRef<HTMLButtonElement>(null);
@@ -56,29 +72,53 @@ function Workspace(props: DashboardState) {
   }, [presence.instances, personas, review, setFilters]);
 
   const scope = useFilteredGraph(presence, filters);
-  const items = useMemo(() => attentionItems(scope), [scope]);
-  const visible = useMemo(() => filters.attention === "attention" ? attentionGraph(scope, items) : scope, [filters.attention, scope, items]);
-  // Selection can inspect retained work that LIVE has retired, but never a different
-  // workspace, channel or session. Reviews remain pinned to the frozen graph.
+  // One scoped, retained source for all views: a terminal failure remains inspectable
+  // even when its worker has left the live map. Replay never borrows future rows.
   const history = useFilteredGraph(timeline.graph, filters);
-  const usageScope = filters.instance || filters.persona || filters.attention === "attention" ? visible.instances : undefined;
+  const items = useMemo(() => attentionItems(history), [history]);
+  const active = useMemo(() => review ? items : items.filter(item => item.active && !props.reviewed.has(item.id)), [items, props.reviewed, review]);
+  const others = review ? [] : workspaces.filter(w => w.id !== selectedWorkspaceId && w.attentionCount);
+  const elsewhere = others.reduce((n, w) => n + (w.attentionCount ?? 0), 0);
+  const visible = useMemo(() => center && view === "Map" && active.length
+    ? attentionGraph(history, active) : scope, [center, view, active, history, scope]);
+  const usageScope = filters.instance || filters.persona || (center && view === "Map") ? visible.instances : undefined;
   const samples = useMemo(() => usageSamples(timeline.graph, usageScope), [timeline.graph, usageScope]);
   const link = connectionPresentation(connection);
   const controlsActive = Object.keys(EMPTY_FILTERS).some(key => filters[key as keyof Filters] !== EMPTY_FILTERS[key as keyof Filters]);
   const counts = [
-    { icon: Server, label: "Sessions", count: Object.keys(visible.instances).length },
+    { icon: Server, label: "Streams", count: Object.keys(visible.instances).length },
     { icon: Bot, label: "Agents", count: Object.keys(visible.agents).length },
     { icon: Terminal, label: "Tools running", count: Object.values(visible.tools).filter(tool => liveTool(tool.status)).length },
     { icon: Radio, label: "Peers", count: distinctPeers(visible) },
   ];
   const change = (patch: Partial<Filters>) => {
+    setFocus(undefined);
     setFilters(current => ({ ...current, ...patch }));
     if (patch.instance !== undefined || patch.persona !== undefined) setSelected(undefined);
   };
   const select = (entity: EntityId) => {
+    setCenter(false);
     setSelected(entity);
     setInspectorOpen(true);
     setNavigatorOpen(false);
+  };
+  const closeCenter = () => { setCenter(false); centerButton.current?.focus(); };
+  const go = (item: AttentionItem, destination: Destination) => {
+    setCenter(false);
+    setNavigatorOpen(false);
+    setFocus(undefined);
+    if (destination === "Inspect") { select(item.entity); return; }
+    setView(destination);
+    if (destination === "Usage") change({ instance: item.session });
+    if (destination === "Trace" || destination === "Traffic") setFocus(item);
+    if (destination === "Map") setIncludeFinished(true);
+    const tool = item.entity.type === "tool" && history.tools[item.entity.key];
+    // Canvas chips are capped, so locate a call at its visible owning node.
+    const target: EntityId = tool ? history.agents[tool.agentKey] ? { type: "agent", key: tool.agentKey }
+      : { type: "instance", key: item.session } : item.entity;
+    setSelected(destination === "Map" ? target : item.entity);
+    setInspectorOpen(window.matchMedia("(min-width: 1101px)").matches);
+    centerButton.current?.focus();
   };
   const closeInspector = () => { setInspectorOpen(false); inspectorButton.current?.focus(); };
   const closeNavigator = () => { setNavigatorOpen(false); scopeButton.current?.focus(); };
@@ -94,11 +134,12 @@ function Workspace(props: DashboardState) {
     const key = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (navigatorOpen) closeNavigator();
+      else if (center) closeCenter();
       else if (inspectorOpen) closeInspector();
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [navigatorOpen, inspectorOpen]);
+  }, [navigatorOpen, inspectorOpen, center]);
 
   return <div className="app-shell">
     <header className="topbar">
@@ -107,12 +148,16 @@ function Workspace(props: DashboardState) {
       <div className={`link-state ${link.className}`} role="status" title="Local dashboard connection">
         <i className={link.dotClassName} />{link.label}
       </div>
+      {activeSessions !== undefined && <div className="session-count" title="Attached Pi sessions across all workspaces">
+        <span>{activeSessions.toLocaleString()} Pi {activeSessions === 1 ? "session" : "sessions"}</span>
+        <span className="sr-only"> attached across all workspaces</span>
+      </div>}
       <button ref={inspectorButton} className="icon-button" aria-label="Toggle inspector" title="Toggle inspector"
-        aria-expanded={inspectorOpen} onClick={() => { setNavigatorOpen(false); setInspectorOpen(open => !open); }}>
+        aria-expanded={inspectorOpen && !center} onClick={() => { setNavigatorOpen(false); setCenter(false); setInspectorOpen(open => center || !open); }}>
         <PanelRight size={18} />
       </button>
     </header>
-    <main className={`control-room ${inspectorOpen ? "" : "inspector-closed"}`}>
+    <main className={`control-room ${center ? "inbox-open" : inspectorOpen ? "" : "inspector-closed"}`}>
       {navigatorOpen && <button aria-label="Dismiss filters" className="scrim" onClick={closeNavigator} />}
       <aside className={`rail ${navigatorOpen ? "open" : ""}`} aria-label="Workspace filters">
         <div className="rail-heading">
@@ -151,17 +196,19 @@ function Workspace(props: DashboardState) {
       <section className="workspace" aria-label="Session topology">
         <div className="workspace-head">
           <button ref={scopeButton} className="icon-button mobile-button" aria-expanded={navigatorOpen} aria-label="Toggle filters"
-            onClick={() => { setInspectorOpen(false); setNavigatorOpen(open => !open); }}><PanelLeft size={18} /></button>
+            onClick={() => { setInspectorOpen(false); setCenter(false); setNavigatorOpen(open => !open); }}><PanelLeft size={18} /></button>
           <h1 className="sr-only">{review ? "Recorded" : "Live"} {view === "Map" ? "topology" : view}</h1>
           <div className="view-tabs" role="group" aria-label="Dashboard view">
             {(Object.keys(views) as Array<keyof typeof views>).map(name => {
               const Icon = views[name];
-              return <button key={name} onClick={() => setView(name)} aria-pressed={view === name}><Icon size={16} />{name}</button>;
+              return <button key={name} onClick={() => { setFocus(undefined); setView(name); setCenter(false); }} aria-pressed={view === name}><Icon size={16} />{name}</button>;
             })}
           </div>
-          <button className="attention-toggle" aria-pressed={filters.attention === "attention"}
-            onClick={() => change({ attention: filters.attention === "all" ? "attention" : "all" })}>
-            <AlertTriangle size={15} /><span>Needs attention</span><b>{items.length}</b>
+          <button ref={centerButton} className="attention-toggle" aria-expanded={center} data-quiet={!active.length && !elsewhere}
+            aria-label={`${review ? "Recorded signals" : "Needs attention"}: ${active.length} here, ${elsewhere} in other workspaces`}
+            onClick={() => { setNavigatorOpen(false); setCenter(!center); }}>
+            <AlertTriangle size={15} /><span>{review ? "Recorded signals" : "Needs attention"}</span><b>{active.length}</b>
+            {elsewhere > 0 && <em title="Live signals in other workspaces">+{elsewhere}</em>}
           </button>
         </div>
         <div className="stats">
@@ -172,8 +219,8 @@ function Workspace(props: DashboardState) {
           <AlertTriangle size={16} />Partial replay. Earlier events may be missing; some nodes cannot be reconstructed.
         </div>}
         <div className="graph-frame">
-          {view === "Trace" && <TraceView graph={visible} selected={selected} onSelect={select} scoped={!!usageScope} />}
-          {view === "Traffic" && <TrafficView graph={visible} onSelect={select} />}
+          {view === "Trace" && <TraceView key={focus?.id} graph={visible} selected={selected} onSelect={select} scoped={!!usageScope} focus={focus} onClearFocus={() => setFocus(undefined)} />}
+          {view === "Traffic" && <TrafficView key={focus?.id} graph={visible} onSelect={select} focus={focus} onClearFocus={() => setFocus(undefined)} />}
           {view === "Usage" && <UsageView graph={visible} samples={samples} onSelect={select} />}
           {view === "Map" && <GraphCanvas graph={visible} samples={samples} selected={selected} onSelect={select} review={review} />}
           {view === "Map" && Object.keys(visible.instances).length === 0 && !Object.keys(visible.peers).length &&
@@ -188,27 +235,40 @@ function Workspace(props: DashboardState) {
             {(["intercom", "exocom"] as const).map(channel => {
               const total = visible.messages.filter(message => message.channel === channel).length;
               return <button key={channel} className="traffic-link" data-channel={channel}
-                title={`Open retained ${channel} observations`} onClick={() => { change({ channel }); setView("Traffic"); }}>
+                title={`Open retained ${channel} observations`} onClick={() => { change({ channel, attention: "all" }); setView("Traffic"); }}>
                 <i />{channel}{total > 0 && <b>{total}</b>}
               </button>;
             })}
-            {!review && <label className="finished-filter"><input type="checkbox" checked={includeFinished}
+            {!review && !center && <label className="finished-filter"><input type="checkbox" checked={includeFinished}
               onChange={event => setIncludeFinished(event.target.checked)} />Finished agents</label>}</>
             : <span>{review ? "Frozen at replay cursor" : "Retained history · includes closed sessions"}</span>}
           <small>{timeline.graph.events.length.toLocaleString()} retained events</small>
         </div>
-        <Timeline events={timeline.events} playing={playing} cursor={cursor} onPlay={togglePlay} onCursor={setCursor} />
+        <Timeline events={timeline.events} playing={playing} cursor={cursor} onPlay={togglePlay} onCursor={seek} />
       </section>
 
-      {inspectorOpen && <Inspector graph={history} live={!review} selected={selected} onClose={closeInspector} onClear={() => setSelected(undefined)}
+      {center ? <AttentionCenter graph={history} items={items} review={review} reviewed={props.reviewed} others={others}
+        workspace={workspaces.find(w => w.id === selectedWorkspaceId)} onWorkspace={props.openWorkspace}
+        onGo={go} onReview={props.mark} onClose={closeCenter} /> : inspectorOpen && <Inspector graph={history} live={!review} selected={selected} onClose={closeInspector} onClear={() => setSelected(undefined)}
         asOf={review ? timeline.events[cursor]?.ts : undefined} onSelect={select}
-        overview={<>{view !== "Usage" && <UsageSummary samples={samples} />}<Overview graph={filters.attention === "attention" ? visible : history} items={items} onSelect={select} /></>} />}
+        overview={<>{view !== "Usage" && <UsageSummary samples={samples} />}<Overview graph={history} items={active} review={review} onOpen={() => setCenter(true)} onSelect={select} /></>} />}
     </main>
   </div>;
 }
 
 export default function App() {
   const dashboard = useDashboard();
+  const workspace = dashboard.selectedWorkspaceId;
+  const [seen, setSeen] = useState<string[]>([]);
+  const [requested, setRequested] = useState<string>();
+  const prefix = `${workspace}\0`;
+  const reviewed = useMemo(() => new Set(seen.filter(key => key.startsWith(prefix)).map(key => key.slice(prefix.length))), [seen, prefix]);
+  function mark(id: string) {
+    const key = prefix + id;
+    setSeen(old => old.includes(key) ? old.filter(entry => entry !== key) : [...old, key].slice(-2048));
+  }
+  useEffect(() => { if (workspace === requested) setRequested(undefined); }, [workspace, requested]);
   // Remount the presentation (including the frozen log and deferred value) on workspace changes.
-  return <Workspace key={dashboard.selectedWorkspaceId} {...dashboard} />;
+  return <Workspace key={workspace} {...dashboard} startInCenter={workspace === requested} reviewed={reviewed} mark={mark}
+    openWorkspace={id => { setRequested(id); dashboard.selectWorkspace(id); }} />;
 }
