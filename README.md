@@ -234,9 +234,16 @@ pi -e ./src/extension.ts
 Rebuild after web changes: `dist/web` is shipped with the package. Tests include an isolated
 **real Pi 1.0 SDK session**, authenticated HTTP access, shared-service election/attachment races,
 workspace isolation, stale-stream recovery and web interaction regressions. CI runs on Windows,
-Ubuntu and macOS. A separate CI step loads the current Pi 1.10.0 SDK. Root overrides address
-transitive development dependencies pinned by the minimum SDK only. They do not upgrade
-a user’s Pi installation.
+Ubuntu and macOS at the Node 22.19.0 floor and also loads the Pi 1.10.0 SDK.
+A separate Node 26 job checks out a pinned Persona development revision alongside Flow,
+compares their wire corpora and exercises the real producer, a delegated worker, a timer and
+usage with Persona's locked SDK. Review the Persona commit and SDK version together when
+updating that job. The newer Node requirement belongs to Persona's current development tree,
+not to standalone Flow. Root overrides address transitive development dependencies pinned
+by the minimum SDK only. They do not upgrade a user’s Pi installation.
+
+Keep `@types/node` on 22.x and jsdom on 29.x while testing at this floor. Update React and
+React DOM together: their resolved versions must match exactly.
 
 For browser acceptance, run `node --import tsx test-results/serve-fixture.mts`, open its printed
 URL with Playwright CLI, then run `playwright-cli run-code --filename=scripts/browser-acceptance.cjs`.

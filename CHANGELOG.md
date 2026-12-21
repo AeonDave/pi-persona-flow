@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Qualify the current Persona producer and Pi 1.10 together on Node 26 in CI, in addition
+  to the three-platform Node 22.19.0 checks. Update setup-node to 7.2.0 and jsdom to
+  29.1.1. Keep React and its renderer on matching versions.
+
 - Add directed, selectable communication context, execution traces, searchable message
   routes and Pi usage by session/source. Show job receipts separately from call status.
   Only bounded, structured observations enter the viewer; no session-file backfill.

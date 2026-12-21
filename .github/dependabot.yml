@@ -8,11 +8,21 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    groups:
-      pi-host:
-        patterns:
-          - "@earendil-works/pi-*"
+    # The coordinated Pi SDK pins exercise the minimum supported host, not latest.
+    # Limit routine version PRs, not security updates.
+    ignore:
+      - dependency-name: "@earendil-works/pi-*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: npm
     directory: /web
     schedule:
       interval: weekly
+    groups:
+      react:
+        patterns: ["react", "react-dom", "@types/react", "@types/react-dom"]
+    # jsdom 30+ requires a newer Node than the 22.19.0 test floor.
+    ignore:
+      - dependency-name: "jsdom"
+        update-types: ["version-update:semver-major"]
