@@ -80,7 +80,7 @@
     "@earendil-works/pi-tui": "1.0.0",
     "@types/node": "^22.20.8",
     "tsx": "^4.23.16",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "pi": {
     "extensions": [
