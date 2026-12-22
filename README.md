@@ -35,7 +35,7 @@ pi install git:github.com/AeonDave/pi-persona-flow
 For a reproducible install of this stable release, pin the tag:
 
 ```bash
-pi install git:github.com/AeonDave/pi-persona-flow@v0.4.0
+pi install git:github.com/AeonDave/pi-persona-flow@v0.4.1
 ```
 
 Restart Pi or run `/reload`. Flow attaches to one shared local service automatically,
@@ -261,7 +261,8 @@ pi -e ./src/extension.ts
 Rebuild after web changes: `dist/web` is shipped with the package. Tests include an isolated
 **real Pi 1.0 SDK session**, authenticated HTTP access, shared-service election/attachment races,
 workspace isolation, stale-stream recovery and web interaction regressions. CI runs on Windows,
-Ubuntu and macOS at the Node 22.19.0 floor and also loads the Pi 1.10.0 SDK.
+Ubuntu and macOS at the Node 22.19.0 floor and also loads the current Pi SDK
+pinned in the workflow.
 A separate Node 26 job checks out a pinned Persona development revision alongside Flow,
 compares their wire corpora and exercises the real producer, a delegated worker, a timer and
 usage with Persona's locked SDK. Review the Persona commit and SDK version together when
@@ -287,13 +288,14 @@ responsive layout. Enter `add` in the fixture terminal to see a new workspace ap
 Close its browser tab before entering `stop`, so the fixture can join idle shutdown and remove its
 temporary profile.
 
-For the installed Pi 1.10.0 host (optional second path loads the current pi-persona producer):
+To qualify an installed Pi host (optional second path loads the current pi-persona producer):
 
 ```bash
 node --import tsx scripts/qualify-host.mjs <absolute-pi-package-root> [<absolute-pi-persona-extension-path> [<absolute-pi-theme-1337-entry>]]
 ```
 
-This uses temporary profiles and a local synthetic model, not cloud credentials. It checks
+The script tests the release you pass and reports its version. It uses temporary profiles
+and a local synthetic model, not cloud credentials. It checks
 default startup, `--no-flow`, clean headless stdout, authenticated HTTP and actual multi-session
 producer/worker telemetry. Pass the optional theme's `src/index.ts` as the third path to
 exercise the real framed editor and event bus with a test UI and an intercepted OS launch.

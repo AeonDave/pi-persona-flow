@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Qualify pi-persona-flow through an explicitly installed Pi 1.10 SDK. This is a
+ * Qualify pi-persona-flow through an explicitly installed Pi SDK. The caller chooses the
+ * release; every Pi package it depends on must match, and the result reports it. This is a
  * headless, offline host check: the only profile/workspace is a fresh OS-temp
  * root, the model provider is Pi's local faux provider, and outbound fetches are
  * blocked. An optional pi-persona source entry exercises the real producer and
@@ -30,7 +31,7 @@ if (!hostArg || !isAbsolute(hostArg)) {
 const hostRoot = resolve(hostArg);
 const hostPackage = JSON.parse(await readFile(join(hostRoot, "package.json"), "utf8"));
 assert.equal(hostPackage.name, "@earendil-works/pi-coding-agent", `Unexpected Pi host package at ${hostRoot}`);
-assert.equal(hostPackage.version, "1.10.0", `Expected installed Pi 1.10.0, found ${hostPackage.version}`);
+const hostVersion = hostPackage.version;
 
 const projectRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const flowEntry = join(projectRoot, "src", "extension.ts");
@@ -58,7 +59,7 @@ process.env.PI_OFFLINE = "1";
 const tempRoot = await mkdtemp(join(tmpdir(), "pi-persona-flow-host-qualification-"));
 const workspace = join(tempRoot, "workspace");
 const agentDir = join(tempRoot, "agent");
-const probeEntry = join(tempRoot, "pi110-host-identity-probe.ts");
+const probeEntry = join(tempRoot, "host-identity-probe.ts");
 const flowPort = "0";
 let fetchBefore;
 let networkRequests = 0;
@@ -117,7 +118,7 @@ async function captureOutput(callback) {
 }
 
 function writeError(error) {
-	process.stderr.write(`${JSON.stringify({ status: "FAIL", host: hostPackage.name, version: hostPackage.version, error: error instanceof Error ? error.message : String(error) })}\n`);
+	process.stderr.write(`${JSON.stringify({ status: "FAIL", host: hostPackage.name, version: hostVersion, error: error instanceof Error ? error.message : String(error) })}\n`);
 	if (error instanceof Error && error.stack) process.stderr.write(`${error.stack}\n`);
 }
 
@@ -148,7 +149,7 @@ async function makeLoader(host, extensions, settingsManager, extensionFactories 
 	});
 	await loader.reload();
 	const state = loader.getExtensions();
-	assert.deepEqual(state.errors, [], "Installed Pi 1.10's real extension loader must load all requested extensions cleanly");
+	assert.deepEqual(state.errors, [], `Installed Pi ${hostVersion}'s real extension loader must load all requested extensions cleanly`);
 	assert.equal(state.extensions.length, extensions.length + extensionFactories.length, "Pi's real extension loader omitted or duplicated an extension");
 	return loader;
 }
@@ -235,10 +236,12 @@ try {
 	// Import the source helper only after profile isolation and installed-host package routing.
 	const { workspaceHash } = await import("../src/tailer.ts");
 
-	for (const packageName of PACKAGE_NAMES.slice(1)) {
+	const hostPackages = Object.keys(hostPackage.dependencies).filter(name => name.startsWith("@earendil-works/"));
+	assert.ok(hostPackages.length > 0, "The Pi host declares no Pi packages to check");
+	for (const packageName of hostPackages.map(name => name.slice("@earendil-works/".length))) {
 		const packageRoot = hostDependency(packageName);
 		const packageJson = JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8"));
-		assert.equal(packageJson.version, "1.10.0", `Pi host dependency ${packageName} is not aligned to 1.10.0`);
+		assert.equal(packageJson.version, hostVersion, `Pi host dependency ${packageName} is not aligned to ${hostVersion}`);
 	}
 
 	const flowHtml = join(projectRoot, "dist", "web", "index.html");
@@ -246,7 +249,7 @@ try {
 	await writeFile(probeEntry, `import { VERSION, getAgentDir } from "@earendil-works/pi-coding-agent";\nexport default function (pi) {\n  pi.on("session_start", (_event, ctx) => {\n    pi.appendEntry("flow-host-identity-probe", { version: VERSION, agentDir: getAgentDir(), mode: ctx.mode, hasUI: ctx.hasUI });\n  });\n}\n`, "utf8");
 
 	const host = await import(pathToFileURL(join(hostRoot, "dist", "index.js")).href);
-	assert.equal(host.VERSION, "1.10.0");
+	assert.equal(host.VERSION, hostVersion);
 	const fauxModule = await import(pathToFileURL(join(hostDependency("pi-ai"), "dist", "providers", "faux.js")).href);
 	const settingsManager = host.SettingsManager.inMemory({ retry: { enabled: false }, compaction: { enabled: false } });
 	const runtime = await host.ModelRuntime.create({
@@ -257,7 +260,7 @@ try {
 	});
 	const providerId = "pi-persona-flow-qualification";
 	const modelId = "local";
-	const faux = fauxModule.fauxProvider({ provider: providerId, models: [{ id: modelId, name: "Pi 1.10 local qualification" }] });
+	const faux = fauxModule.fauxProvider({ provider: providerId, models: [{ id: modelId, name: "Local qualification" }] });
 	runtime.registerNativeProvider(faux.provider);
 	await runtime.setRuntimeApiKey(providerId, "synthetic-qualification-key-never-transmitted");
 	const model = runtime.getModel(providerId, modelId);
@@ -270,7 +273,7 @@ try {
 			return fetchBefore(input, init);
 		}
 		networkRequests += 1;
-		throw new Error("Pi 1.10 qualification network tripwire: outbound HTTP is disabled.");
+		throw new Error("Pi host qualification network tripwire: outbound HTTP is disabled.");
 	};
 
 	// The host identity probe is itself loaded by Pi's extension loader. This catches cases where
@@ -288,7 +291,7 @@ try {
 	assert.match(disabledOutput.stdout + disabledOutput.stderr, /--no-flow/, "Manual dashboard start/status must explain that --no-flow disables the whole run");
 	const identityEntry = optedOut.sessionManager.getEntries().find((entry) => entry.type === "custom" && entry.customType === "flow-host-identity-probe");
 	assert.ok(identityEntry, "Pi's installed loader did not execute the host identity probe");
-	assert.equal(identityEntry.data?.version, "1.10.0", "The extension loader did not resolve imports to installed Pi 1.10");
+	assert.equal(identityEntry.data?.version, hostVersion, `The extension loader did not resolve imports to installed Pi ${hostVersion}`);
 	assert.equal(resolve(identityEntry.data?.agentDir), resolve(agentDir), "The extension loader did not use the isolated Pi profile");
 	assert.equal(identityEntry.data?.mode, "json", "The qualification session is not actually headless/json mode");
 	assert.equal(identityEntry.data?.hasUI, false, "Pi unexpectedly exposed an interactive UI in headless mode");
@@ -311,7 +314,7 @@ try {
 	const viewer = await makeSession(host, { extensions: [flowEntry, probeEntry], modelRuntime: runtime, model, label: "viewer" });
 	const viewerOutput = await bindHeadless(viewer);
 	const dashboardUrl = viewerOutput.stderr.match(/flow dashboard at (https?:\/\/\S+)/)?.[1];
-	assert.ok(dashboardUrl, `Default headless Pi 1.10 startup did not announce its authenticated URL on stderr: ${viewerOutput.stderr}`);
+	assert.ok(dashboardUrl, `Default headless Pi startup did not announce its authenticated URL on stderr: ${viewerOutput.stderr}`);
 	assert.equal(viewerOutput.stdout.includes("flow dashboard at "), false, "Default headless autostart polluted stdout");
 	const parsedDashboardUrl = new URL(dashboardUrl);
 	assert.equal(parsedDashboardUrl.hostname, "127.0.0.1", "Dashboard must bind only to loopback");
@@ -546,9 +549,9 @@ try {
 	const summary = {
 		status: "PASS",
 		host: hostPackage.name,
-		version: hostPackage.version,
+		version: hostVersion,
 		checks: {
-			installedPi110ExtensionLoader: true,
+			installedExtensionLoader: true,
 			...(themeEntry ? { flowFrameClick: true } : {}),
 			headlessDefaultAutostart: true,
 			headlessStdoutClean: true,

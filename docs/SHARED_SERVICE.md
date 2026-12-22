@@ -13,7 +13,7 @@ The service is per canonical agent directory (one user/profile), not a system-wi
 installation. It is a detached Node process, launched lazily by the extension. No runtime dependency
 on Pi or tsx is allowed in that process: the source uses Node 22.19+ native erasable TypeScript.
 Node-only modules own HTTP, files, stores and leases; Pi lifecycle/UI stays in `src/extension.ts`.
-Keep Pi 1.0 minimum-host tests and separately qualify installed Pi 1.10.0.
+Keep Pi 1.0 minimum-host tests and separately qualify the current Pi release pinned in CI.
 
 ## Contracts
 

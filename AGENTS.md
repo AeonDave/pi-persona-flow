@@ -9,12 +9,14 @@ validate independently of producers. README documents the contract and local tru
 - `npm run typecheck:all`, `npm run test:all`, `npm run build`.
 - Audit both roots: `npm audit --audit-level=low`, `npm --prefix web audit --audit-level=low`.
 - One backend test: `node --import tsx --import ./test/setup/hermetic-env.ts --test test/<name>.test.ts`.
-- Installed Pi 1.10.0: `node --import tsx scripts/qualify-host.mjs <absolute-pi-package-root> [<absolute-pi-persona-extension-path>]`.
+- Installed Pi host: `node --import tsx scripts/qualify-host.mjs <absolute-pi-package-root> [<absolute-pi-persona-extension-path>]`.
 
 ## Invariants
 
 - Pi 1.0.0+ / Node 22.19.0+. Host peers stay `*`; coordinated development host pins qualify the floor.
-  Test the installed 1.10.0 host separately. Review scoped test-only overrides when moving the floor.
+  Test the current host separately. Its version is pinned in `.github/workflows/test.yml` and
+  asserted by `test/release-metadata.test.ts`; update both together.
+  Review scoped test-only overrides when moving the floor.
 - Never derive lifecycle or identities from prompt/tool-result prose. Unknown endpoint IDs stay raw;
   bare agent-name matching is not a safe historical identity mapping. Human aliases are display only.
 - Preserve stream identity `(producerId, sessionId)` and the producer/consumer parity corpus.

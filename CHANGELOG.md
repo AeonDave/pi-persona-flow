@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## [0.4.1](https://github.com/AeonDave/pi-persona-flow/compare/v0.4.0...v0.4.1) - 2026-12-22
+
+- Qualify Pi 1.11.0 in CI. The dashboard and extension code are unchanged from 0.4.0,
+  which already runs on Pi 1.11.
+- Let the host qualification script test the Pi release it is given instead of one
+  hardcoded version, and check every Pi package that release depends on.
+
 ## [0.4.0](https://github.com/AeonDave/pi-persona-flow/compare/v0.3.2...v0.4.0) - 2026-12-21
 
 - Replace the permanent URL widget with compact connection status and optional

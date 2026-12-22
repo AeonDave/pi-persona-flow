@@ -37,7 +37,7 @@ jobs:
       - name: Qualify the current Pi host separately from the 1.0 SDK floor
         shell: bash
         run: |
-          npm install --prefix "$RUNNER_TEMP/flow-host" --no-save --ignore-scripts --no-audit --no-fund @earendil-works/pi-coding-agent@1.10.0
+          npm install --prefix "$RUNNER_TEMP/flow-host" --no-save --ignore-scripts --no-audit --no-fund @earendil-works/pi-coding-agent@1.11.0
           node --import tsx scripts/qualify-host.mjs "$RUNNER_TEMP/flow-host/node_modules/@earendil-works/pi-coding-agent"
 
   persona:
