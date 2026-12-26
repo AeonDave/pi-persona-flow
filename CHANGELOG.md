@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## [0.4.2](https://github.com/AeonDave/pi-persona-flow/compare/v0.4.1...v0.4.2) - 2026-12-26
+
+- Connect when Pi uses an HTTP proxy. Flow sent its local requests, with the private service
+  token, through that proxy, so the dashboard stayed unavailable. They now go directly to the
+  local service.
+- Start again after a crash or power loss even when another program has taken the old service's
+  process ID. Before, every Pi waited ten seconds and showed Flow as unavailable.
+- Start on a free port when Windows has reserved the usual one. Flow gave up instead, also when
+  a restart reserved the port it had used before.
+- Keep the dashboard connected when one update exceeds 4 MiB. It used to disconnect and
+  reconnect in a loop until the page was reloaded.
+- Stop losing recorded events when a live event arrives before Flow has read the log lines
+  written just before it. A worker could be missing from the map.
+- Qualify Pi 1.12.0 and Persona 3.1.1 in CI. The minimum stays Pi 1.0.0 and Node.js 22.19.0.
+- The README now covers settings, updates and removal. Contributor notes are in
+  `docs/DEVELOPMENT.md`.
+
 ## [0.4.1](https://github.com/AeonDave/pi-persona-flow/compare/v0.4.0...v0.4.1) - 2026-12-22
 
 - Qualify Pi 1.11.0 in CI. The dashboard and extension code are unchanged from 0.4.0,

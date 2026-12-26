@@ -1,7 +1,8 @@
 # AGENTS.md — pi-persona-flow
 
 A standalone, read-only Pi telemetry viewer. The wire boundary is `shared/protocol.ts`; consumers
-validate independently of producers. README documents the contract and local trust boundary.
+validate independently of producers. `docs/DEVELOPMENT.md` documents the
+contract; README documents the local trust boundary.
 
 ## Commands
 

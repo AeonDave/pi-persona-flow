@@ -38,7 +38,7 @@ test("CI covers all desktop platforms with audit, backend, frontend and build ga
 	assert.match(workflow, /permissions:\s*\n\s+contents: read/);
   assert.match(workflow, /persist-credentials: false/);
   assert.match(workflow, /node-version: 22\.19\.0/);
-  assert.match(workflow, /^\s+npm install .*@earendil-works\/pi-coding-agent@1\.11\.0\s*$/m);
+  assert.match(workflow, /^\s+npm install .*@earendil-works\/pi-coding-agent@1\.12\.0\s*$/m);
   assert.match(workflow, /node --import tsx scripts\/qualify-host\.mjs/);
   assert.match(workflow, /node-version: 26\./);
   assert.match(workflow, /repository: AeonDave\/pi-persona\s+ref: [a-f0-9]{40}\b/);

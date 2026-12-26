@@ -37,11 +37,11 @@ jobs:
       - name: Qualify the current Pi host separately from the 1.0 SDK floor
         shell: bash
         run: |
-          npm install --prefix "$RUNNER_TEMP/flow-host" --no-save --ignore-scripts --no-audit --no-fund @earendil-works/pi-coding-agent@1.11.0
+          npm install --prefix "$RUNNER_TEMP/flow-host" --no-save --ignore-scripts --no-audit --no-fund @earendil-works/pi-coding-agent@1.12.0
           node --import tsx scripts/qualify-host.mjs "$RUNNER_TEMP/flow-host/node_modules/@earendil-works/pi-coding-agent"
 
   persona:
-    # Persona's development head requires Node 26. Keep the independent Flow floor above.
+    # Persona requires Node 26. Keep the independent Flow floor above.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -52,7 +52,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: AeonDave/pi-persona
-          ref: 1255b075ebe98881988d8056e24406663c632d80
+          ref: 56f17602570b61041d6cc9baf0f41d72f2e81273 # v3.1.1
           path: pi-persona
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

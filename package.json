@@ -1,6 +1,6 @@
 {
   "name": "pi-persona-flow",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "private": false,
   "type": "module",
   "description": "Read-only local dashboard for Pi sessions, agents, tools and telemetry replay.",
@@ -38,6 +38,7 @@
     "README.md",
     "CHANGELOG.md",
     "AGENTS.md",
+    "docs/DEVELOPMENT.md",
     "docs/SHARED_SERVICE.md",
     "LICENSE"
   ],
