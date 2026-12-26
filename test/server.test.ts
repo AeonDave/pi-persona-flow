@@ -428,6 +428,36 @@ test("a sweep that ages out many streams costs a connected client one snapshot f
   }
 });
 
+test("a snapshot larger than the stream buffer reaches a client that is reading, live and on resume", async () => {
+  let now = 1_700_000_000_000;
+  const store = new EventStore({ staleAfterMs: 100, now: () => now });
+  const staticDir = fixtures.tempDirectory("flow-web-large-");
+  writeFileSync(join(staticDir, "index.html"), "ok");
+  const maxStreamBufferBytes = 4_096;
+  const server = await startTrackedServer({ port: 0, store, staticDir, heartbeatMs: 60_000, staleSweepMs: 60_000, maxStreamBufferBytes });
+  for (let index = 0; index < 200; index += 1) store.append(startedEvent(`large-${index}`, now));
+  const beforeNotice = store.cursor;
+  const stream = (after = "") => fetch(`http://127.0.0.1:${server.port}/api/stream?token=${server.token}${after}`);
+  const live = streamReader(await stream());
+  let resumed: ReturnType<typeof streamReader> | undefined;
+  try {
+    await live.until(/event: snapshot\n.*\n\n/, "the opening snapshot never arrived");
+    now += 10_000;
+    assert.equal(store.sweepStale(), 200);
+    assert.ok(JSON.stringify(store.snapshot()).length > 20 * maxStreamBufferBytes, "the fixture graph must dwarf the buffer limit");
+    // Queued behind the large frame before the socket could drain any of it.
+    store.append(startedEvent("fence", now));
+    await live.until(/fence:1/, "a reading client was dropped for one large frame");
+    resumed = streamReader(await stream(`&after=${beforeNotice}`));
+    await resumed.until(/id: \d+\nevent: telemetry\n.*fence:1/, "the resumed client was dropped during its replay");
+    assert.equal(server.clientCount(), 2);
+  } finally {
+    await live.cancel();
+    await resumed?.cancel();
+    await server.close();
+  }
+});
+
 /**
  * `sendSnapshot` drops a frame whose cursor a client already holds, but an argument is evaluated before
  * the call: materialising the snapshot eagerly pays for the whole-graph clone the guard exists to avoid.

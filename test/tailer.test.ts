@@ -185,6 +185,27 @@ test("a bus update cannot jump over a cold log's unread agent seed", () => {
   assert.equal(store.cursor, 4, "later file copy is a duplicate");
 });
 
+test("a bus update cannot jump over log lines written since the last complete scan", () => {
+  const f = fixture();
+  const store = new EventStore();
+  const tailer = new TelemetryTailer({ store, agentDir: f.agentDir, workspaceId: f.workspaceId, pollMs: 0 });
+  const file = join(f.dir, "s.jsonl");
+  const added = { ...event(f.workspaceId, 2), type: "agent.added", payload: { id: "worker", label: "Initial", status: "running", kind: "subagent" } };
+  const update = { ...event(f.workspaceId, 3), type: "agent.updated", payload: { id: "worker", patch: { label: "Observed" } } };
+  writeFileSync(file, JSON.stringify(event(f.workspaceId)) + "\n");
+  tailer.start();
+  assert.equal(store.cursor, 1);
+  appendFileSync(file, JSON.stringify(added) + "\n");
+  assert.equal(tailer.ingest(update), true);
+  tailer.scanNow();
+  assert.equal(store.peek().agents["pi-persona::s::worker"]?.label, "Observed");
+  assert.deepEqual(store.peek().gaps, {});
+  assert.equal(tailer.ingest(event(f.workspaceId, 6)), true);
+  tailer.scanNow();
+  assert.equal(store.peek().lastSeq["pi-persona::s"], 6, "events that reached no log are delivered by the next scan");
+  assert.deepEqual(store.peek().gaps["pi-persona::s"], [{ from: 4, to: 5 }]);
+});
+
 test("a slow but advancing file keeps its own queued updates behind the unread seed", t => {
   const f = fixture();
   const store = new EventStore();

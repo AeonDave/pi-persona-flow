@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs/promises";
+import { request } from "node:http";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -182,8 +183,12 @@ async function ensureService(input: {
 			const verified = await verifyDescriptor(descriptor, input.signal);
 			if (verified === "ready") return descriptor;
 			if (verified === "invalid") throw new Error("Flow service descriptor failed authenticated identity verification");
-			await pause(input.signal, STARTUP_POLL_MS);
-			continue;
+			if (verified === "unreachable") {
+				await pause(input.signal, STARTUP_POLL_MS);
+				continue;
+			}
+			// Nothing listens on the recorded port, so the live PID may belong to an unrelated process.
+			// Settle that under the startup lock, like a dead PID.
 		}
 
 		const owner = { pid: process.pid, nonce: randomBytes(16).toString("hex") } satisfies LockOwner;
@@ -218,7 +223,7 @@ async function startUnderLock(
 		if (processIsAlive(existing.pid)) {
 			const verified = await verifyDescriptor(existing, input.signal);
 			if (verified === "ready") return existing;
-			throw new Error("Flow service is alive but its descriptor cannot be authenticated; refusing a second daemon");
+			if (verified !== "refused") throw new Error("Flow service is alive but its descriptor cannot be authenticated; refusing a second daemon");
 		}
 		await removeDescriptorIfSame(descriptorPath, existing);
 	}
@@ -302,13 +307,15 @@ function parseLoopbackUrl(value: string): URL {
 	return url;
 }
 
-async function verifyDescriptor(descriptor: SharedServiceDescriptor, signal?: AbortSignal): Promise<"ready" | "unreachable" | "invalid"> {
+/** `refused` means that no process listens on the recorded port; a slow or resetting service is `unreachable`. */
+async function verifyDescriptor(descriptor: SharedServiceDescriptor, signal?: AbortSignal): Promise<"ready" | "refused" | "unreachable" | "invalid"> {
 	let response: PrivateResponse;
 	try {
 		response = await privateRequest(descriptor, "/internal/status", undefined, undefined, MAX_CONTROL_BODY_BYTES, signal);
 	} catch (error) {
-		if (isAbort(error) || signal?.aborted) throw abortError(signal);
-		return "unreachable";
+		if (signal?.aborted) throw abortError(signal);
+		const cause = error instanceof Error ? error.cause as NodeJS.ErrnoException | undefined : undefined;
+		return cause?.code === "ECONNREFUSED" ? "refused" : "unreachable";
 	}
 	if (response.status === 401 || response.status === 403 || response.status === 404) return "invalid";
 	if (response.status !== 200) return "unreachable";
@@ -383,10 +390,10 @@ async function releaseOwnerFile(file: string, owner: LockOwner): Promise<void> {
 	});
 }
 
+/** Remove one descriptor its caller proved stale under the startup lock. Its PID may be alive in an unrelated process. */
 async function removeDescriptorIfSame(file: string, expected: SharedServiceDescriptor): Promise<void> {
 	const current = await readDescriptor(file);
 	if (!current || current.serviceId !== expected.serviceId || current.pid !== expected.pid) return;
-	if (processIsAlive(current.pid)) return;
 	await fs.unlink(file).catch((error: NodeJS.ErrnoException) => {
 		if (error.code !== "ENOENT") throw error;
 	});
@@ -445,6 +452,11 @@ async function unregisterClient(descriptor: SharedServiceDescriptor, clientId: s
 	if (response.status !== 200 && response.status !== 204 && response.status !== 404) throw privateStatusError("unregister", response.status);
 }
 
+/**
+ * One private control call over its own loopback socket. It must not use global `fetch` or the global
+ * agent: Pi and Node can route both through the user's HTTP proxy, which has no loopback exemption
+ * and would receive the control token.
+ */
 async function privateRequest(
 	descriptor: SharedServiceDescriptor,
 	pathname: string,
@@ -454,40 +466,54 @@ async function privateRequest(
 	signal?: AbortSignal,
 ): Promise<PrivateResponse> {
 	throwIfAborted(signal);
-	const browserUrl = parseLoopbackUrl(descriptor.url);
-	const url = new URL(pathname, browserUrl.origin);
+	const url = new URL(pathname, parseLoopbackUrl(descriptor.url).origin);
 	const body = serializedBody ?? (value === undefined ? undefined : JSON.stringify(value));
 	if (body !== undefined && Buffer.byteLength(body) > maxBodyBytes) throw new RangeError("Flow control request exceeds its bounded body size");
-	const requestSignal = boundedSignal(signal, CONTROL_REQUEST_TIMEOUT_MS);
-	let response: Response;
-	try {
-		response = await fetch(url, {
+	return await new Promise<PrivateResponse>((resolve, reject) => {
+		const outgoing = request(url, {
+			agent: false,
 			method: body === undefined ? "GET" : "POST",
-			redirect: "error",
 			headers: {
 				[CONTROL_TOKEN_HEADER]: descriptor.controlToken,
 				...(body === undefined ? {} : { "content-type": "application/json" }),
 			},
-			...(body === undefined ? {} : { body }),
-			signal: requestSignal.signal,
 		});
-	} catch (error) {
-		requestSignal.dispose();
-		if (signal?.aborted) throw abortError(signal);
-		if (requestSignal.timedOut()) throw new Error(`Flow service request ${pathname} timed out`);
-		throw new Error(`Flow service request ${pathname} failed: ${error instanceof Error ? error.message : String(error)}`);
-	}
-	try {
-		const responseBody = await readBoundedBody(response, MAX_CONTROL_BODY_BYTES);
-		let parsed: unknown;
-		if (responseBody) {
-			try { parsed = JSON.parse(responseBody); }
-			catch { parsed = undefined; }
-		}
-		return { status: response.status, value: parsed };
-	} finally {
-		requestSignal.dispose();
-	}
+		const release = (): void => {
+			clearTimeout(timeout);
+			signal?.removeEventListener("abort", onAbort);
+		};
+		// Destroying the socket can raise late errors; the promise keeps only the first outcome.
+		const stop = (error: Error): void => {
+			release();
+			reject(error);
+			outgoing.destroy();
+		};
+		const fail = (cause: Error): void => stop(new Error(`Flow service request ${pathname} failed: ${cause.message}`, { cause }));
+		const onAbort = (): void => stop(abortError(signal));
+		const timeout = setTimeout(() => stop(new Error(`Flow service request ${pathname} timed out`)), CONTROL_REQUEST_TIMEOUT_MS);
+		signal?.addEventListener("abort", onAbort, { once: true });
+		outgoing.on("error", fail);
+		outgoing.on("response", (response) => {
+			response.on("error", fail);
+			const status = response.statusCode ?? 0;
+			if (status >= 300 && status < 400) return fail(new Error(`unexpected redirect (HTTP ${status})`));
+			const chunks: Buffer[] = [];
+			let size = 0;
+			response.on("data", (chunk: Buffer) => {
+				size += chunk.byteLength;
+				if (size > MAX_CONTROL_BODY_BYTES) return stop(new Error("Flow service response exceeded its bounded size"));
+				chunks.push(chunk);
+			});
+			response.on("end", () => {
+				release();
+				let parsed: unknown;
+				try { parsed = JSON.parse(Buffer.concat(chunks, size).toString("utf8")); }
+				catch { parsed = undefined; }
+				resolve({ status, value: parsed });
+			});
+		});
+		outgoing.end(body);
+	});
 }
 
 async function waitForChildExit(state: ChildState, timeoutMs: number): Promise<void> {
@@ -501,45 +527,6 @@ async function waitForChildExit(state: ChildState, timeoutMs: number): Promise<v
 	} finally {
 		if (timer) clearTimeout(timer);
 	}
-}
-
-async function readBoundedBody(response: Response, maxBytes: number): Promise<string> {
-	if (!response.body) return "";
-	const reader = response.body.getReader();
-	const chunks: Buffer[] = [];
-	let size = 0;
-	try {
-		while (true) {
-			const chunk = await reader.read();
-			if (chunk.done) break;
-			size += chunk.value.byteLength;
-			if (size > maxBytes) {
-				await reader.cancel();
-				throw new Error("Flow service response exceeded its bounded size");
-			}
-			chunks.push(Buffer.from(chunk.value));
-		}
-	} finally {
-		reader.releaseLock();
-	}
-	return Buffer.concat(chunks, size).toString("utf8");
-}
-
-function boundedSignal(signal: AbortSignal | undefined, timeoutMs: number): { signal: AbortSignal; timedOut(): boolean; dispose(): void } {
-	const controller = new AbortController();
-	let timedOut = false;
-	const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
-	const onAbort = () => controller.abort(signal?.reason);
-	if (signal?.aborted) onAbort();
-	else signal?.addEventListener("abort", onAbort, { once: true });
-	return {
-		signal: controller.signal,
-		timedOut: () => timedOut,
-		dispose: () => {
-			clearTimeout(timeout);
-			signal?.removeEventListener("abort", onAbort);
-		},
-	};
 }
 
 function privateStatusError(operation: string, status: number): Error {
@@ -562,10 +549,6 @@ function throwIfAborted(signal?: AbortSignal): void {
 function abortError(signal?: AbortSignal): Error {
 	if (signal?.reason instanceof Error) return signal.reason;
 	return new DOMException("The Flow attachment was cancelled", "AbortError");
-}
-
-function isAbort(error: unknown): boolean {
-	return error instanceof Error && error.name === "AbortError";
 }
 
 async function pause(signal: AbortSignal | undefined, ms: number): Promise<void> {

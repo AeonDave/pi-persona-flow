@@ -451,17 +451,22 @@ function openStream(
     clients.delete(res);
   };
   /**
-   * Every frame goes through here so no write can outrun the client reading it. `res.write` returning
-   * false means the kernel buffer is full and Node is queueing in userspace — that queue is the host
+   * Every frame goes through here so no write can outrun the client reading it. `writableNeedDrain`
+   * means the kernel buffer is full and Node is queueing in userspace — that queue is the host
    * agent's heap, and a backgrounded tab holding an EventSource is the ordinary way to fill it. Past
    * the ceiling the connection is dropped rather than buffered; EventSource reconnects and re-syncs.
+   * What was queued earlier is measured, and the last snapshot does not count against the ceiling: one
+   * graph can exceed it by itself, and dropping a client that is reading would only make it ask again.
    */
+  let snapshotBytes = 0;
   const write = (frame: string): void => {
     if (!active || res.destroyed) return;
-    if (!res.write(frame) && res.writableLength > maxBufferBytes) {
+    if (res.writableNeedDrain && res.writableLength > maxBufferBytes + snapshotBytes) {
       cleanup();
       res.destroy();
+      return;
     }
+    res.write(frame);
   };
   const heartbeat = setInterval(() => write(": heartbeat\n\n"), heartbeatMs);
   heartbeat.unref?.();
@@ -474,9 +479,11 @@ function openStream(
    */
   const sendSnapshot = (snapshot?: TelemetrySnapshot): void => {
     if (!active || res.destroyed || (snapshot?.cursor ?? source.cursor) === lastSnapshotCursor) return;
-    const frame = snapshot ?? source.snapshot();
-    lastSnapshotCursor = frame.cursor;
-    write(`id: ${eventId(frame.cursor)}\nevent: snapshot\ndata: ${JSON.stringify(snapshotFrame(frame, streamEpoch))}\n\n`);
+    const current = snapshot ?? source.snapshot();
+    lastSnapshotCursor = current.cursor;
+    const frame = `id: ${eventId(current.cursor)}\nevent: snapshot\ndata: ${JSON.stringify(snapshotFrame(current, streamEpoch))}\n\n`;
+    write(frame);
+    snapshotBytes = Buffer.byteLength(frame);
   };
   const sendDelta = (delta: TelemetryDelta, snapshot?: TelemetrySnapshot): void => {
     if (!active || res.destroyed) return;

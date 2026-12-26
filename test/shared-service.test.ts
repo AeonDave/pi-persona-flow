@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { createServer } from "node:net";
+import { createServer, Server } from "node:net";
 import * as http from "node:http";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -459,6 +459,27 @@ test("an idle daemon closes after its configured quiet window once the first cli
   } finally {
     if (timeout) clearTimeout(timeout);
     await service.close();
+    rmSync(agentDir, { recursive: true, force: true });
+  }
+});
+
+test("a requested port the system refuses falls back to a free loopback port", async (t) => {
+  const agentDir = mkdtempSync(join(tmpdir(), "flow-shared-refused-"));
+  const refused = 45_678;
+  const listen = Server.prototype.listen;
+  // Windows reports its reserved port ranges this way, other systems their privileged ports.
+  t.mock.method(Server.prototype, "listen", function (this: Server, ...args: unknown[]) {
+    if (args[0] !== refused) return Reflect.apply(listen, this, args);
+    process.nextTick(() => this.emit("error", Object.assign(new Error("listen EACCES"), { code: "EACCES" })));
+    return this;
+  });
+  let service: Awaited<ReturnType<typeof startSharedService>> | undefined;
+  try {
+    service = await startSharedService({ agentDir, port: refused, idleMs: 60_000, sweepMs: 60_000 });
+    assert.notEqual(Number(new URL(service.url).port), refused);
+    assert.equal((await fetch(`${endpoint(service.url)}/health`)).status, 200);
+  } finally {
+    await service?.close();
     rmSync(agentDir, { recursive: true, force: true });
   }
 });

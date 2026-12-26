@@ -88,7 +88,6 @@ export class TelemetryTailer {
   private readonly retentionMs: number;
   private readonly onError?: (error: unknown) => void;
   private readonly files = new Map<string, FileState>();
-  private catchingUp = false;
   private readonly pending = new Map<string, { event: TelemetryEvent; bytes: number; deadline: number }>();
   private pendingBytes = 0;
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -155,14 +154,15 @@ export class TelemetryTailer {
     this.scanNow();
   }
 
-  /** A bus event across a gap must not advance the watermark past unread
-   * file history. Contiguous traffic (including other producers) stays live. */
+  /** A bus event across a gap must not advance the watermark past file history
+   * this tailer has not read, including lines written since its last scan. It waits for the
+   * next scan. Contiguous traffic (including other producers) stays live. */
   ingest(value: unknown): boolean | "overloaded" {
     const event = parseTelemetryEvent(value);
     if (!event || event.workspaceId !== this.workspaceId) return false;
     const seen = this.store.lastSequence(event);
     if (event.seq <= seen) return false;
-    if (!this.catchingUp || event.seq === seen + 1) return this.store.append(event) !== undefined;
+    if (event.seq === seen + 1) return this.store.append(event) !== undefined;
     const key = JSON.stringify([event.producerId, event.sessionId, event.id]);
     if (this.pending.has(key)) return false;
     const bytes = Buffer.byteLength(JSON.stringify(event));
@@ -176,7 +176,6 @@ export class TelemetryTailer {
    * backlog cannot block a bus-only stream indefinitely. Never compare the
    * sequence numbers of two different producer/session pairs for ordering. */
   private drainBus(catchingUp: boolean, advancing: ReadonlySet<string> = new Set()): void {
-    this.catchingUp = catchingUp;
     if (!this.pending.size) return;
     const now = performance.now();
     const streams = new Map<string, Array<[string, TelemetryEvent]>>();

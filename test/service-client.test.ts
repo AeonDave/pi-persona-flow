@@ -3,6 +3,8 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
+import { createRequire } from "node:module";
+import { createServer as createTcpServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -14,6 +16,7 @@ import {
 	type SharedServiceDescriptor,
 } from "../shared/workspaces.ts";
 import { connectFlowService } from "../src/service/client.ts";
+import { startSharedService } from "../src/service/host.ts";
 
 // Leave enough time for a cold native Node daemon to publish its descriptor and authenticate its
 // first Pi attachment before the intentionally short test-only idle lease can retire it.
@@ -352,6 +355,231 @@ test("private control requests reject redirects before credentials can leave the
 	} finally {
 		await closeServer(origin);
 		await closeServer(destination);
+		await removeTemporaryRoot(root);
+	}
+});
+
+const PROXY_VARIABLES = ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"];
+
+/** Route global fetch through a proxy exactly as Pi's CLI does, for the duration of one callback. */
+async function withPiProxyGlobals(proxyUrl: string, callback: () => Promise<void>): Promise<void> {
+	const globals = globalThis as unknown as Record<symbol, unknown>;
+	const previousFetch = globalThis.fetch;
+	// The first fetch installs Node's own dispatcher. Force that before undici loads, so the values
+	// saved here are the real ones to put back.
+	await previousFetch("data:,");
+	const dispatchers = ["undici.globalDispatcher.1", "undici.globalDispatcher.2"].map((name) => {
+		const key = Symbol.for(name);
+		return [key, globals[key]] as const;
+	});
+	const environment = PROXY_VARIABLES.map((name) => [name, process.env[name]] as const);
+	const clearProxyVariables = () => { for (const name of PROXY_VARIABLES) delete process.env[name]; };
+	const undici = createRequire(import.meta.resolve("@earendil-works/pi-coding-agent"))("undici");
+	let agent: { destroy(): Promise<void> } | undefined;
+	try {
+		clearProxyVariables();
+		process.env.HTTP_PROXY = proxyUrl;
+		agent = new undici.EnvHttpProxyAgent({ allowH2: false, proxyTunnel: true });
+		undici.setGlobalDispatcher(agent);
+		globalThis.fetch = undici.fetch;
+		await callback();
+	} finally {
+		globalThis.fetch = previousFetch;
+		for (const [key, value] of dispatchers) globals[key] = value;
+		clearProxyVariables();
+		for (const [name, value] of environment) if (value !== undefined) process.env[name] = value;
+		await agent?.destroy();
+	}
+}
+
+test("private control calls bypass the HTTP proxy Pi installs behind global fetch", { timeout: 15_000 }, async () => {
+	const { root, agentDir } = await temporaryAgentDir();
+	const service = await startSharedService({ agentDir, port: 0 });
+	const proxied: string[] = [];
+	const proxy = createServer((request, response) => {
+		proxied.push(`${request.method} ${request.url}`);
+		response.writeHead(502).end();
+	});
+	proxy.on("connection", () => { proxied.push("connection"); });
+	proxy.on("connect", (request, socket) => {
+		proxied.push(`CONNECT ${request.url}`);
+		socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+	});
+	const proxyUrl = await listen(proxy);
+	const { protocol, serviceId, pid, url, controlToken, startedAt } = service;
+	await mkdir(join(agentDir, SERVICE_DIRECTORY), { recursive: true });
+	await writeFile(descriptorPath(agentDir), JSON.stringify({ protocol, serviceId, pid, url, controlToken, startedAt }), { encoding: "utf8", mode: 0o600 });
+	try {
+		await withPiProxyGlobals(proxyUrl, async () => {
+			let failure: unknown;
+			try {
+				const attachment = await connectFlowService({ agentDir, cwd: root, sessionId: "proxied-attach", port: 0, signal: AbortSignal.timeout(2_000) });
+				assert.equal(service.clientCount(), 1, "the client did not attach to the running service");
+				await attachment.heartbeat();
+				await attachment.publish([]);
+				await attachment.close();
+				assert.equal(service.clientCount(), 0);
+			} catch (error) {
+				failure = error;
+			}
+			assert.equal(proxied.join(", "), "", "a loopback control call reached the user's HTTP proxy");
+			assert.ifError(failure);
+			// Sensitivity control: the same globals do send a loopback fetch to the proxy.
+			await assert.rejects(fetch(url));
+			assert.ok(proxied.includes(`CONNECT ${new URL(url).host}`), "the fixture did not route global fetch through the proxy");
+		});
+	} finally {
+		await closeServer(proxy);
+		await service.close();
+		await removeTemporaryRoot(root);
+	}
+});
+
+test("a private control response is bounded in time, size and redirects, and a failure keeps its cause", { timeout: 15_000 }, async () => {
+	const { root, agentDir } = await temporaryAgentDir();
+	const serviceId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+	let heartbeat: "stalled-body" | "oversized" | "redirect" = "stalled-body";
+	let workspaceId = "";
+	const service = createServer(async (request, response) => {
+		if (request.url === "/internal/status") return void response.end(JSON.stringify({ protocol: 1, serviceId }));
+		if (request.url === "/internal/register") {
+			let body = "";
+			for await (const chunk of request) body += String(chunk);
+			workspaceId = (JSON.parse(body) as { workspaceId: string }).workspaceId;
+			return void response.end(JSON.stringify({ workspaceId }));
+		}
+		if (heartbeat === "stalled-body") return void response.write("{");
+		if (heartbeat === "oversized") return void response.end("x".repeat(16 * 1024 + 1));
+		response.writeHead(307, { location: "/internal/status" }).end();
+	});
+	const descriptor: SharedServiceDescriptor = {
+		protocol: 1,
+		serviceId,
+		pid: process.pid,
+		url: `${await listen(service)}/?token=Ab0T`,
+		controlToken: "B".repeat(43),
+		startedAt: Date.now(),
+	};
+	await mkdir(join(agentDir, SERVICE_DIRECTORY), { recursive: true });
+	await writeFile(descriptorPath(agentDir), JSON.stringify(descriptor), { encoding: "utf8", mode: 0o600 });
+	try {
+		const attachment = await connectFlowService({ agentDir, cwd: root, sessionId: "bounded-response", port: 0 });
+		assert.equal(attachment.workspaceId, workspaceId);
+		await assert.rejects(attachment.heartbeat(), /heartbeat timed out/, "the deadline must cover the body, not only the headers");
+		heartbeat = "oversized";
+		await assert.rejects(attachment.heartbeat(), /exceeded its bounded size/);
+		heartbeat = "redirect";
+		await assert.rejects(attachment.heartbeat(), /heartbeat failed:/);
+		service.closeAllConnections();
+		await closeServer(service);
+		await assert.rejects(attachment.heartbeat(), (error: Error) => {
+			assert.match(error.message, /heartbeat failed:/);
+			assert.equal((error.cause as NodeJS.ErrnoException | undefined)?.code, "ECONNREFUSED");
+			return true;
+		});
+	} finally {
+		service.closeAllConnections();
+		await closeServer(service);
+		await removeTemporaryRoot(root);
+	}
+});
+
+/** A process this test owns, standing in for whatever now holds a dead daemon's recorded PID. */
+async function unrelatedProcess(): Promise<{ pid: number; stop(): Promise<void> }> {
+	const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });
+	await once(child, "spawn");
+	assert.ok(child.pid, "the unrelated fixture process did not start");
+	return {
+		pid: child.pid,
+		stop: async () => {
+			if (child.exitCode !== null || child.signalCode !== null) return;
+			const exited = once(child, "exit");
+			child.kill();
+			await exited;
+		},
+	};
+}
+
+async function writeStaleDescriptor(agentDir: string, pid: number, origin: string): Promise<SharedServiceDescriptor> {
+	const descriptor: SharedServiceDescriptor = {
+		protocol: 1,
+		serviceId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+		pid,
+		url: `${origin}/?token=Ab0T`,
+		controlToken: "C".repeat(43),
+		startedAt: Date.now(),
+	};
+	await mkdir(join(agentDir, SERVICE_DIRECTORY), { recursive: true });
+	await writeFile(descriptorPath(agentDir), JSON.stringify(descriptor), { encoding: "utf8", mode: 0o600 });
+	return descriptor;
+}
+
+test("a dead daemon's descriptor is replaced when an unrelated live process reused its PID", { timeout: 30_000 }, async () => {
+	const { root, agentDir } = await temporaryAgentDir();
+	const unrelated = await unrelatedProcess();
+	const attachments: Array<Awaited<ReturnType<typeof connectFlowService>>> = [];
+	let descriptor: SharedServiceDescriptor | undefined;
+	try {
+		const closedPort = createServer();
+		const origin = await listen(closedPort);
+		await closeServer(closedPort);
+		const stale = await writeStaleDescriptor(agentDir, unrelated.pid, origin);
+		await setShortIdle(async () => {
+			// Below the client's own 10 s startup deadline: waiting for the dead daemon cannot pass.
+			const signal = AbortSignal.timeout(8_000);
+			const results = await Promise.allSettled(["first", "second", "third"].map(async (sessionId) => {
+				attachments.push(await connectFlowService({ agentDir, cwd: root, sessionId, port: 0, signal }));
+			}));
+			assert.deepEqual(results.filter((result) => result.status === "rejected"), []);
+			descriptor = await readDescriptor(agentDir);
+			assert.notEqual(descriptor.serviceId, stale.serviceId);
+			assert.notEqual(descriptor.pid, unrelated.pid);
+			assert.deepEqual([...new Set(attachments.map((attachment) => attachment.url))], [descriptor.url], "recovery must elect one replacement daemon");
+			assert.ok(processIsAlive(unrelated.pid), "the unrelated process holding the recorded PID was killed");
+		});
+	} finally {
+		for (const attachment of attachments) await attachment.close().catch(() => undefined);
+		descriptor ??= await readDescriptor(agentDir).catch(() => undefined);
+		await unrelated.stop();
+		if (descriptor) await waitUntil(async () => !processIsAlive(descriptor!.pid), "the replacement service to exit");
+		await removeTemporaryRoot(root);
+	}
+});
+
+test("a live PID whose port accepts but never answers keeps its descriptor", { timeout: 30_000 }, async () => {
+	const { root, agentDir } = await temporaryAgentDir();
+	const unrelated = await unrelatedProcess();
+	const sockets = new Set<Socket>();
+	const silent = createTcpServer((socket) => {
+		sockets.add(socket);
+		socket.on("error", () => undefined);
+	});
+	const controller = new AbortController();
+	try {
+		silent.listen(0, "127.0.0.1");
+		await once(silent, "listening");
+		const address = silent.address();
+		assert.ok(address && typeof address === "object");
+		const recorded = await writeStaleDescriptor(agentDir, unrelated.pid, `http://127.0.0.1:${address.port}`);
+		await setShortIdle(async () => {
+			const attaching = connectFlowService({ agentDir, cwd: root, sessionId: "silent-service", port: 0, signal: controller.signal });
+			const outcome = assert.rejects(attaching, { name: "AbortError" });
+			// Replacement takes two failed probes, the second under the startup lock. A third one proves
+			// that both timed out and the client still chose to wait.
+			await Promise.race([waitUntil(async () => sockets.size >= 3, "a third probe of the silent service", 6_000), outcome]);
+			controller.abort();
+			await outcome;
+		});
+		assert.ok(sockets.size >= 3);
+		assert.deepEqual(await readDescriptor(agentDir), recorded, "a service that may only be slow was replaced");
+		await assert.rejects(readFile(serviceLockPath(agentDir)), { code: "ENOENT" });
+	} finally {
+		controller.abort();
+		const current = await readDescriptor(agentDir).catch(() => undefined);
+		if (current && current.pid !== unrelated.pid) await waitUntil(async () => !processIsAlive(current.pid), "a wrongly started service to exit", 20_000);
+		for (const socket of sockets) socket.destroy();
+		await new Promise<void>((done) => silent.close(() => done()));
+		await unrelated.stop();
 		await removeTemporaryRoot(root);
 	}
 });

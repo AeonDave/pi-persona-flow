@@ -49,6 +49,9 @@ service. It never accepts an arbitrary agent directory from a browser request.
   duplicates; EventStore deduplication remains authoritative. This route alone permits a bounded
   2 MiB body (ordinary private control bodies remain limited to 16 KiB).
 
+Clients call the private routes over their own loopback socket, never through global `fetch` or the
+global HTTP agent, which Pi can route through the user's proxy together with the control token.
+
 Private routes require `x-pi-flow-control` with a random 256-bit token, reject browser Origin headers,
 bound JSON bodies (16 KiB) and bind only to 127.0.0.1. Browser read-only routes retain the existing
 four-character convenience gate and per-port cookie. Never expose the private descriptor or control token
@@ -57,13 +60,16 @@ in browser responses, public URLs, telemetry, or logs. No wildcard CORS.
 `<agentDir>/persona-flow/service-v1/service.json` is a private atomic 0600 descriptor:
 protocol, service ID/nonce, PID, browser URL, control token and start time. An authenticated status
 probe verifies the descriptor, not PID existence alone. Startup contenders share an exclusive
-`startup.lock` owned by PID+nonce; only a proven-dead owner can be reclaimed. Unknown/malformed
+`startup.lock` owned by PID+nonce; only a proven-dead owner can be reclaimed. A recorded PID that is
+alive proves nothing either: another process may have reused it. A connection refused on the
+recorded port, and refused again under the startup lock, marks the descriptor as stale. A service
+that accepts but does not answer in time is kept. Unknown/malformed
 owners fail closed with a bounded actionable diagnostic. No broad process killing or deletion.
 
 A separate private, atomic 0600 `<agentDir>/persona-flow/service-v1/browser.json` binding
 retains the browser launch code, desired port and actual bound loopback port across daemon replacements.
 With an unchanged desired port, a new daemon prefers this port and code so already-open browser pages keep their authenticated URL;
-if the port has been taken, normal loopback port fallback supplies a new URL available through `/dashboard status`.
+if the port has been taken or the system now refuses it, normal loopback port fallback supplies a new URL available through `/dashboard status`.
 The browser binding is not control authentication: each daemon creates a fresh service ID and
 private control token. Malformed saved bindings are rejected rather than used as authentication data.
 
@@ -101,8 +107,8 @@ Shutdown attempts the final bounded batch before unregistering, without scheduli
 Delivery is not durable or guaranteed: file-backed history can be read again after recovery, while
 compatible bus-only producers should persist their own history if durable recovery matters.
 
-When a file scan leaves unread bytes, a bus event that would jump a sequence gap is
-buffered at the tailer, not applied past unseen history. Each workspace admits at most
+A bus event that would jump a sequence gap is buffered at the tailer until the next file scan,
+not applied past history the tailer has not read. Each workspace admits at most
 256 pending events / 1 MiB. A duplicate consumes no extra slot. Saturation returns HTTP 503
 so the client can retry the same IDs and signal an outage instead of accepting lost traffic.
 Contiguous traffic remains immediate. At each scan the queue drains in sequence per stream

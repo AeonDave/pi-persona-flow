@@ -80,9 +80,11 @@ export async function startSharedService(options: SharedServiceOptions): Promise
     try {
       server = await startServer(serverOptions);
     } catch (error) {
-      if (options.port === 0 || (error as NodeJS.ErrnoException).code !== "EADDRINUSE") throw error;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (options.port === 0 || (code !== "EADDRINUSE" && code !== "EACCES")) throw error;
       // A configured port is a preference, not a single point of failure: another Pi or local app
-      // may already own it. Retry only the address-collision case on an OS-assigned loopback port.
+      // may already own it, or the system may refuse it (Windows reserves port ranges that change
+      // between restarts). Retry only those two cases on an OS-assigned loopback port.
       server = await startServer({ ...serverOptions, port: 0 });
     }
   } catch (error) {
