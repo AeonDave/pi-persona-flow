@@ -1,4 +1,6 @@
-<h1 align="center">pi-persona-flow</h1>
+<h1 align="center">
+  <img src="assets/banner.png" alt="pi-persona-flow — Live telemetry and replay for Pi" width="100%">
+</h1>
 
 <p align="center">
   A read-only local dashboard for Pi instances, workers, tools and message traffic.
