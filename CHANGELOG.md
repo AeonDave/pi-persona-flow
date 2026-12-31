@@ -2,10 +2,14 @@
 
 ## Unreleased
 
+## [0.4.3](https://github.com/AeonDave/pi-persona-flow/compare/v0.4.2...v0.4.3) - 2026-12-31
+
 - Keep Pi windows attached while a workspace catches up. Allow slow live requests more
   time, renew expired registrations on the first heartbeat or telemetry batch, and avoid
   repeated reconnect warnings until the connection has stabilized. A crashed service
   still restarts automatically.
+- Update `minimatch` and `ws` in the Pi 1.0 development dependency tree. This does
+  not change the installed Pi host or the minimum supported versions.
 
 ## [0.4.2](https://github.com/AeonDave/pi-persona-flow/compare/v0.4.1...v0.4.2) - 2026-12-26
 
