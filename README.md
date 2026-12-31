@@ -125,8 +125,14 @@ service starts.
 
 Pi sessions that use the same agent directory (normally `~/.pi/agent`) share one background service
 and one link. Closing a session does not affect the others. Nothing is installed system-wide. If the
-connection drops, Flow reconnects by itself and starts a new service if needed. Flow talks to its
-service directly, even when Pi uses an HTTP proxy.
+connection drops, Flow reconnects by itself. If the service crashes, the windows start one
+replacement together. A slow response or a workspace catching up on history does not restart
+the service. Flow talks to it directly, even when Pi uses an HTTP proxy.
+
+After connecting, brief interruptions show in the footer. If an interruption lasts five seconds,
+Flow warns once rather than repeating the message on each retry. A warning that the live queue
+is full means some events were dropped. The alert count next to **● Flow** is separate: it counts
+activity that needs attention across all workspaces, not connection errors.
 
 In JSON and print mode, Flow writes the link to stderr so stdout stays clean. In RPC mode, use
 `/dashboard status` to get it. Workers started by pi-persona are not counted as sessions.

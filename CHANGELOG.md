@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Keep Pi windows attached while a workspace catches up. Allow slow live requests more
+  time, renew expired registrations on the first heartbeat or telemetry batch, and avoid
+  repeated reconnect warnings until the connection has stabilized. A crashed service
+  still restarts automatically.
+
 ## [0.4.2](https://github.com/AeonDave/pi-persona-flow/compare/v0.4.1...v0.4.2) - 2026-12-26
 
 - Connect when Pi uses an HTTP proxy. Flow sent its local requests, with the private service

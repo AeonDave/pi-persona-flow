@@ -76,14 +76,15 @@ async function snapshot(descriptor: SharedServiceDescriptor, cwd: string): Promi
   return await response.json() as TelemetrySnapshot;
 }
 
-test("a live Pi attachment automatically replaces a crashed daemon and delivers bus-only outage events", { timeout: 30_000 }, async () => {
+test("two live Pi windows automatically replace a crashed daemon once and deliver their own outage events", { timeout: 30_000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-flow-extension-recovery-"));
-  const agentDir = join(root, "isolated pi profile"), cwd = join(root, "workspace");
+  const agentDir = join(root, "isolated pi profile"), cwd = join(root, "workspace"), otherCwd = join(root, "other");
   const descriptorPath = join(agentDir, SERVICE_DIRECTORY, SERVICE_DESCRIPTOR_FILE);
   const previousEnv = new Map(["PI_AGENT_DIR", "PI_CODING_AGENT_DIR", "PI_PERSONA_FLOW_PORT", "PI_PERSONA_FLOW_IDLE_MS"]
     .map((key) => [key, process.env[key]] as const));
   const owned = new Map<string, SharedServiceDescriptor>();
   let extension: ReturnType<typeof mockPi> | undefined;
+  let other: ReturnType<typeof mockPi> | undefined;
   const readDescriptor = async (): Promise<SharedServiceDescriptor | undefined> => {
     let value: SharedServiceDescriptor;
     try { value = JSON.parse(await readFile(descriptorPath, "utf8")) as SharedServiceDescriptor; }
@@ -95,6 +96,7 @@ test("a live Pi attachment automatically replaces a crashed daemon and delivers 
   try {
     await mkdir(agentDir, { recursive: true });
     await mkdir(cwd, { recursive: true });
+    await mkdir(otherCwd, { recursive: true });
     process.env.PI_AGENT_DIR = agentDir;
     process.env.PI_CODING_AGENT_DIR = agentDir;
     process.env.PI_PERSONA_FLOW_PORT = "0";
@@ -104,6 +106,10 @@ test("a live Pi attachment automatically replaces a crashed daemon and delivers 
     await extension.start();
     const first = await readDescriptor();
     assert.ok(first, "Initial attachment must start its isolated daemon");
+    other = mockPi(otherCwd);
+    await other.start();
+    assert.equal(other.statuses.at(-1), "● Flow");
+    assert.equal((await readDescriptor())?.serviceId, first.serviceId);
     extension.emit(1);
     await until(async () => (await snapshot(first, cwd)).cursor === 1, "initial bus event ingestion");
     const initialStatus = extension.statuses.at(-1);
@@ -120,6 +126,7 @@ test("a live Pi attachment automatically replaces a crashed daemon and delivers 
     assert.deepEqual(extension.launches, []);
     extension.emit(2);
     extension.emit(3);
+    other.emit(1);
 
     let replacement: SharedServiceDescriptor | undefined;
     await until(async () => {
@@ -137,8 +144,12 @@ test("a live Pi attachment automatically replaces a crashed daemon and delivers 
       const response = await fetch(url, { signal: AbortSignal.timeout(1_000) });
       assert.equal(response.status, 200);
       const catalog = await response.json() as { workspaces: Array<{ id: string; activeSessions: number }> };
-      return catalog.workspaces.some((workspace) => workspace.id === workspaceHash(cwd) && workspace.activeSessions === 1);
-    }, "the recovered attachment to register its workspace");
+      return [cwd, otherCwd].every(dir => catalog.workspaces.some(workspace =>
+        workspace.id === workspaceHash(dir) && workspace.activeSessions === 1));
+    }, "both windows to register on the same replacement");
+    await until(async () => (await snapshot(first, otherCwd)).cursor === 1, "the second window's queued event");
+    assert.equal((await readDescriptor())?.serviceId, replacement.serviceId);
+    assert.equal(other.statuses.at(-1), "● Flow");
     await until(async () => {
       // The original browser link must authenticate against the replacement daemon too.
       const current = await snapshot(first, cwd);
@@ -152,7 +163,8 @@ test("a live Pi attachment automatically replaces a crashed daemon and delivers 
     assert.ok(!extension.notices.some((notice) => /Run \/dashboard serve/.test(notice)), "Automatic recovery must not request operator intervention");
   } finally {
     try {
-      await extension?.stop();
+      await Promise.all([extension?.stop(), other?.stop()]);
+      assert.equal(other?.subscriptions.size ?? 0, 0);
       assert.equal(extension?.subscriptions.size ?? 0, 0, "Shutdown must release event listeners");
       // Joining stop also joins any in-flight election before the descriptor is read for cleanup.
       await readDescriptor();

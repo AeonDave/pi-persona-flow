@@ -438,7 +438,7 @@ test("private control calls bypass the HTTP proxy Pi installs behind global fetc
 test("a private control response is bounded in time, size and redirects, and a failure keeps its cause", { timeout: 15_000 }, async () => {
 	const { root, agentDir } = await temporaryAgentDir();
 	const serviceId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
-	let heartbeat: "stalled-body" | "oversized" | "redirect" = "stalled-body";
+	let heartbeat: "slow" | "stalled-body" | "oversized" | "redirect" = "slow";
 	let workspaceId = "";
 	const service = createServer(async (request, response) => {
 		if (request.url === "/internal/status") return void response.end(JSON.stringify({ protocol: 1, serviceId }));
@@ -447,6 +447,13 @@ test("a private control response is bounded in time, size and redirects, and a f
 			for await (const chunk of request) body += String(chunk);
 			workspaceId = (JSON.parse(body) as { workspaceId: string }).workspaceId;
 			return void response.end(JSON.stringify({ workspaceId }));
+		}
+		if (heartbeat === "slow") {
+			// A busy window or daemon can take longer than the discovery probe deadline.
+			request.resume();
+			const timer = setTimeout(() => response.end(JSON.stringify({ attentionCount: 2 })), 1_200);
+			response.once("close", () => clearTimeout(timer));
+			return;
 		}
 		if (heartbeat === "stalled-body") return void response.write("{");
 		if (heartbeat === "oversized") return void response.end("x".repeat(16 * 1024 + 1));
@@ -465,6 +472,8 @@ test("a private control response is bounded in time, size and redirects, and a f
 	try {
 		const attachment = await connectFlowService({ agentDir, cwd: root, sessionId: "bounded-response", port: 0 });
 		assert.equal(attachment.workspaceId, workspaceId);
+		assert.deepEqual(await Promise.all([attachment.heartbeat(), attachment.publish([])]), [2, undefined]);
+		heartbeat = "stalled-body";
 		await assert.rejects(attachment.heartbeat(), /heartbeat timed out/, "the deadline must cover the body, not only the headers");
 		heartbeat = "oversized";
 		await assert.rejects(attachment.heartbeat(), /exceeded its bounded size/);

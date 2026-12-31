@@ -9,6 +9,9 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { createExtension, browserLaunch, workspaceHash, type FlowExtensionOptions } from "../src/extension.ts";
 import { FLOW_SETTINGS_CHANNEL } from "../src/settings.ts";
 import type { TelemetryEvent } from "../shared/protocol.ts";
+import { SERVICE_DESCRIPTOR_FILE, SERVICE_DIRECTORY } from "../shared/workspaces.ts";
+import { connectFlowService } from "../src/service/client.ts";
+import { startSharedService } from "../src/service/host.ts";
 
 const url = "http://127.0.0.1:7874/?token=Ab12";
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -497,6 +500,98 @@ test("the bus queue is bounded, serial, and does not clone graph state or redraw
   await m.stop();
 });
 
+test("a full workspace buffer delays the batch without reconnecting either Pi window", async () => {
+  await withFlowSettings({}, async agentDir => {
+    const service = await startSharedService({ agentDir, port: 0 });
+    let connections = 0, rejected = 0, delivered = 0, beats = 0;
+    const m = mockPi({ heartbeatMs: 30, connect: async options => {
+      connections++;
+      const client = await connectFlowService(options);
+      return { ...client,
+        heartbeat: async () => { const count = await client.heartbeat(); beats++; return count; },
+        publish: async events => {
+          try { await client.publish(events); delivered += events.length; }
+          catch (error) { rejected++; throw error; }
+        },
+      };
+    } });
+    let sibling: Awaited<ReturnType<typeof connectFlowService>> | undefined;
+    try {
+      const dir = join(agentDir, SERVICE_DIRECTORY);
+      await mkdir(dir, { recursive: true });
+      const { protocol, serviceId, pid, url, controlToken, startedAt } = service;
+      await writeFile(join(dir, SERVICE_DESCRIPTOR_FILE), JSON.stringify({ protocol, serviceId, pid, url, controlToken, startedAt }));
+      const logs = join(agentDir, "telemetry", "v2", workspaceHash(m.context.cwd));
+      await mkdir(logs, { recursive: true });
+      const cold = join(logs, "cold.jsonl");
+      await writeFile(cold, " ".repeat(2 * 1024 * 1024));
+      sibling = await connectFlowService({ agentDir, cwd: m.context.cwd, sessionId: "sibling" });
+      await m.start();
+      await sibling.publish(Array.from({ length: 256 }, (_, i) => event(i + 2)));
+      m.emit(event(258));
+      await until(() => rejected >= 3);
+      assert.equal(connections, 1, "HTTP 503 during catch-up must not replace the client");
+      assert.equal(service.clientCount(), 2);
+      assert.ok(beats > 0);
+      assert.deepEqual(m.statuses, ["● Flow"]);
+      assert.equal(m.notices.length, 1, "persistent backpressure gets one distinct warning");
+      assert.match(m.notices[0]!, /catches up/);
+      assert.doesNotMatch(m.notices[0]!, /reconnecting/);
+      m.emit(event(259));
+      await sibling.publish([event(1)]); // the missing prefix lets the next scan drain the buffer
+      await until(() => delivered === 2);
+      const snapshot = new URL(url);
+      snapshot.pathname = "/api/snapshot";
+      const data = await (await fetch(snapshot)).json() as { state: { events: TelemetryEvent[] } };
+      assert.deepEqual(data.state.events.map(e => e.seq), Array.from({ length: 259 }, (_, i) => i + 1));
+      assert.equal(connections, 1);
+    } finally {
+      try { await Promise.all([m.stop(), sibling?.close()]); } finally { await service.close(); }
+    }
+  });
+});
+
+test("a quick reconnect stays in the footer; repeated failed handoffs back off and warn once until stable", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const tick = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    await new Promise<void>(resolve => setImmediate(resolve));
+  };
+  let attempts = 0, failing = true;
+  const m = mockPi({ heartbeatMs: 10, retryMs: 6, connect: async () => {
+    attempts++;
+    return { ...m.connection, heartbeat: async () => { if (failing) throw new Error("private detail"); } };
+  } });
+  try {
+    await m.start();
+    await tick(10);
+    assert.match(m.statuses.at(-1)!, /reconnecting/);
+    await tick(6);
+    assert.equal(attempts, 2);
+    assert.equal(m.statuses.at(-1), "● Flow");
+    assert.deepEqual(m.notices, [], "no warning for a short interruption");
+    for (const delay of [12, 24, 48]) {
+      await tick(10);
+      const before: number = attempts;
+      await tick(delay - 1);
+      assert.equal(attempts, before, "registering alone is not proof of recovery");
+      await tick(1);
+      assert.equal(attempts, before + 1);
+    }
+    assert.equal(m.notices.length, 1);
+    assert.doesNotMatch(m.notices.join(""), /private detail|token=/);
+    failing = false;
+    for (let i = 0; i < 3; i++) await tick(10);
+    failing = true;
+    await tick(10);
+    await tick(6);
+    assert.equal(m.statuses.at(-1), "● Flow", "a stable connection earns the short retry again");
+    await tick(10);
+    await tick(10);
+    assert.equal(m.notices.length, 2, "a separate sustained outage is still reported");
+  } finally { await m.stop(); }
+});
+
 test("heartbeat failure recovers automatically and drains events queued during the outage", async () => {
   let connects = 0;
   let recover!: () => void;
@@ -586,6 +681,23 @@ test("pending and in-flight events share the same bounded recovery budget", asyn
     assert.equal(batches.flat().length, 256);
     assert.equal((batches[0]?.[0] as TelemetryEvent).type, "flow.usage");
   } finally { release(); await m.stop(); }
+});
+
+test("stopping during a brief outage reports undelivered events, not a late reconnect warning", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const m = mockPi({ heartbeatMs: 25, connect: async () => ({ ...m.connection,
+    heartbeat: async () => { throw new Error("offline"); },
+  }) });
+  await m.start();
+  t.mock.timers.tick(25);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.match(m.statuses.at(-1)!, /reconnecting/);
+  m.emit(event(1));
+  await m.stop();
+  t.mock.timers.tick(1_000);
+  assert.equal(m.notices.length, 1);
+  assert.match(m.notices[0]!, /final live telemetry delivery failed/);
+  assert.equal(m.statuses.at(-1), undefined);
 });
 
 test("stop cancels scheduled automatic retries", async () => {

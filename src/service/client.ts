@@ -20,6 +20,9 @@ const DEFAULT_PORT = 7_874;
 const STARTUP_TIMEOUT_MS = 10_000;
 const STARTUP_POLL_MS = 50;
 const CONTROL_REQUEST_TIMEOUT_MS = 1_000;
+// A busy Pi window can pause its own event loop beyond the discovery deadline.
+// Keep steady-state calls bounded below the normal 5 s heartbeat interval.
+const LIVE_REQUEST_TIMEOUT_MS = 3_000;
 const MAX_CONTROL_BODY_BYTES = 16 * 1024;
 const MAX_INGEST_BODY_BYTES = 2 * 1024 * 1024;
 const RECLAIM_LOCK_SUFFIX = ".reclaim";
@@ -42,6 +45,10 @@ export interface FlowServiceClient {
 	publish(events: readonly unknown[]): Promise<void>;
 	close(): Promise<void>;
 }
+
+/** The daemon is reachable but this workspace has no free catch-up slots. */
+export class FlowIngestBusyError extends Error {}
+export class FlowRequestTimeoutError extends Error {}
 
 interface LockOwner {
 	pid: number;
@@ -101,17 +108,24 @@ export async function connectFlowService(options: ConnectFlowServiceOptions): Pr
 
 	let closed = false;
 	let closePromise: Promise<void> | undefined;
+	let renewal: Promise<void> | undefined;
+	// After sleep either live route can reach the daemon first. Renew the same
+	// lease once, sharing an in-flight registration and joining it before close.
+	async function renewLease(): Promise<void> {
+		if (closed) throw new Error("Flow client is closed");
+		renewal ??= registerClient(descriptor, registration).then(registered => {
+			if (registered.workspaceId !== workspaceId) throw new Error("Flow service re-registered an unexpected workspace identity");
+		}).finally(() => { renewal = undefined; });
+		await renewal;
+	}
+
 	return {
 		url: descriptor.url,
 		workspaceId,
 		heartbeat: async () => {
 			if (closed) throw new Error("Flow client is closed");
 			const response = await privateRequest(descriptor, "/internal/heartbeat", { clientId: registration.clientId });
-			if (response.status === 404) {
-				const registered = await registerClient(descriptor, registration);
-				if (registered.workspaceId !== workspaceId) throw new Error("Flow service re-registered an unexpected workspace identity");
-				return;
-			}
+			if (response.status === 404) return renewLease();
 			if (response.status !== 200) throw privateStatusError("heartbeat", response.status);
 			const value = response.value;
 			const count = value && typeof value === "object" && !Array.isArray(value)
@@ -129,13 +143,23 @@ export async function connectFlowService(options: ConnectFlowServiceOptions): Pr
 				throw new TypeError("Flow telemetry events must be JSON-serializable");
 			}
 			if (Buffer.byteLength(body) > MAX_INGEST_BODY_BYTES) throw new RangeError("Flow telemetry batch exceeds the 2 MiB service limit");
-			const response = await privateRequest(descriptor, "/internal/ingest", undefined, body, MAX_INGEST_BODY_BYTES);
+			const send = () => privateRequest(descriptor, "/internal/ingest", undefined, body, MAX_INGEST_BODY_BYTES);
+			let response = await send();
+			if (response.status === 404) {
+				await renewLease();
+				if (closed) throw new Error("Flow client is closed");
+				response = await send();
+			}
+			if (response.status === 503) throw new FlowIngestBusyError("Flow service telemetry ingest busy (HTTP 503)");
 			if (response.status !== 200) throw privateStatusError("telemetry ingest", response.status);
 		},
 		close: () => {
 			if (closePromise) return closePromise;
 			closed = true;
-			closePromise = unregisterClient(descriptor, registration.clientId).then(() => undefined);
+			closePromise = (async () => {
+				await renewal?.catch(() => undefined);
+				await unregisterClient(descriptor, registration.clientId);
+			})();
 			return closePromise;
 		},
 	};
@@ -490,7 +514,9 @@ async function privateRequest(
 		};
 		const fail = (cause: Error): void => stop(new Error(`Flow service request ${pathname} failed: ${cause.message}`, { cause }));
 		const onAbort = (): void => stop(abortError(signal));
-		const timeout = setTimeout(() => stop(new Error(`Flow service request ${pathname} timed out`)), CONTROL_REQUEST_TIMEOUT_MS);
+		const live = pathname === "/internal/heartbeat" || pathname === "/internal/ingest";
+		const timeout = setTimeout(() => stop(new FlowRequestTimeoutError(`Flow service request ${pathname} timed out`)),
+			live ? LIVE_REQUEST_TIMEOUT_MS : CONTROL_REQUEST_TIMEOUT_MS);
 		signal?.addEventListener("abort", onAbort, { once: true });
 		outgoing.on("error", fail);
 		outgoing.on("response", (response) => {

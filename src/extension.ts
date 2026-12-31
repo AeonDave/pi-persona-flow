@@ -2,7 +2,7 @@ import { getAgentDir, VERSION, type ExtensionAPI, type ExtensionContext } from "
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { FLOW_PRODUCER_ID, LEGACY_TELEMETRY_EVENT_NAME, parseTelemetryEvent, TELEMETRY_EVENT_NAME, type TelemetryEvent } from "../shared/protocol.ts";
-import { connectFlowService } from "./service/client.ts";
+import { connectFlowService, FlowIngestBusyError, FlowRequestTimeoutError } from "./service/client.ts";
 import { workspaceHash } from "./tailer.ts";
 import { isSupportedPiVersion, MIN_PI_VERSION } from "./pi-compat.ts";
 import { FLOW_SETTINGS_CHANNEL, readFlowSettings } from "./settings.ts";
@@ -46,6 +46,9 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
     timer?: ReturnType<typeof setInterval>;
     retry?: ReturnType<typeof setTimeout>;
     retryDelay: number;
+    steadyBeats: number;
+    warning?: ReturnType<typeof setTimeout>;
+    busyDelay: number;
     flush?: ReturnType<typeof setTimeout>;
     heartbeatTask?: Promise<void>;
     publishing: boolean;
@@ -56,6 +59,7 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
     unsubscribe: Array<() => void>;
     diagnostics: Set<string>;
     lastStatus?: string;
+    announcedUrl?: string;
     connectedBefore?: boolean;
     attentionCount?: number;
   };
@@ -111,7 +115,10 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
   function announce(a: Attachment, automatic: boolean): void {
     if (a.closed || active !== a || !a.connection || !a.healthy) return;
     status(a);
-    if (!a.ctx.hasUI) report(a.ctx, dashboardListeningLine(a.connection.url), false, automatic);
+    if (!a.ctx.hasUI && (!automatic || a.announcedUrl !== a.connection.url)) {
+      a.announcedUrl = a.connection.url;
+      report(a.ctx, dashboardListeningLine(a.connection.url), false, automatic);
+    }
   }
   function openDashboard(a: Attachment): void {
     if (active !== a || a.closed || !a.healthy || !a.connection || disabled()) return;
@@ -132,7 +139,7 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
   }
   function scheduleFlush(a: Attachment): void {
     if (a.closed || active !== a || !a.healthy || !a.connection || a.publishing || a.flush || a.queue.length === 0) return;
-    a.flush = setTimeout(() => { delete a.flush; void flush(a); }, flushMs);
+    a.flush = setTimeout(() => { delete a.flush; void flush(a); }, Math.max(flushMs, a.busyDelay));
     a.flush.unref();
   }
   function scheduleRetry(a: Attachment): void {
@@ -144,11 +151,25 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
     a.retry.unref();
     a.retryDelay = Math.min(a.retryDelay * 2, 30_000);
   }
+  function clearWarning(a: Attachment): void {
+    if (a.warning) clearTimeout(a.warning);
+    delete a.warning;
+  }
+  // The footer reacts immediately. Give an established session one heartbeat
+  // interval to recover before adding a persistent warning to its transcript.
+  function warnIfPersistent(a: Attachment, key: "connection" | "pressure", text: string): void {
+    a.steadyBeats = 0;
+    if (!a.connectedBefore) return warn(a, key, text);
+    if (a.warning || a.diagnostics.has(key)) return;
+    a.warning = setTimeout(() => { delete a.warning; warn(a, key, text); }, heartbeatMs);
+    a.warning.unref();
+  }
   function unavailable(a: Attachment, text: string): void {
     if (a.closed || active !== a) return;
     a.healthy = false;
     if (a.timer) { clearInterval(a.timer); delete a.timer; }
-    warn(a, "connection", text);
+    if (a.busyDelay) { a.busyDelay = 0; clearWarning(a); }
+    warnIfPersistent(a, "connection", text);
     status(a);
     scheduleRetry(a);
   }
@@ -156,7 +177,11 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
     // A lost response is ambiguous, not proof the server rejected the events. IDs are immutable
     // and the service deduplicates, so one bounded retry preserves bus-only producers safely.
     try { await connection.publish(batch); }
-    catch { await new Promise((done) => setTimeout(done, 50)); await connection.publish(batch); }
+    catch (error) {
+      if (error instanceof FlowIngestBusyError) throw error;
+      await new Promise((done) => setTimeout(done, 50));
+      await connection.publish(batch);
+    }
   }
   async function flush(a: Attachment): Promise<void> {
     if (a.closed || active !== a || !a.connection || a.publishing || !a.healthy || a.queue.length === 0) return;
@@ -167,10 +192,20 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
     const connection = a.connection;
     const delivery = deliver(connection, batch).then(() => {
       a.bytes -= batchBytes;
-    }, () => {
+      if (a.busyDelay) { a.busyDelay = 0; clearWarning(a); }
+    }, error => {
       a.inFlight = 0;
       a.queue.unshift(...batch);
-      unavailable(a, "live telemetry delivery failed; reconnecting automatically. Pending events are retained within the bounded queue; file-backed history remains available.");
+      if (a.closed || !a.healthy) return;
+      if (error instanceof FlowIngestBusyError) {
+        // Re-registering cannot free the workspace buffer. Keep the lease and
+        // let the tailer scan before resending the same IDs in the same order.
+        a.busyDelay = a.busyDelay ? Math.min(a.busyDelay * 2, 2_000) : 250;
+        warnIfPersistent(a, "pressure", "live telemetry is delayed while this workspace catches up. Retrying automatically.");
+        return;
+      }
+      const reason = error instanceof FlowRequestTimeoutError ? "timed out" : "failed";
+      unavailable(a, `live telemetry delivery ${reason}; reconnecting automatically. Pending events are retained within the bounded queue; file-backed history remains available.`);
     }).finally(() => {
       delete a.delivery; a.inFlight = 0; a.publishing = false; scheduleFlush(a);
     });
@@ -209,11 +244,23 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
   async function heartbeat(a: Attachment): Promise<void> {
     if (a.closed || active !== a || !a.connection || !a.healthy || a.heartbeatTask) return;
     const task = a.connection.heartbeat().then(count => {
-      if (!a.healthy || a.closed || active !== a || typeof count !== "number" || count === a.attentionCount) return;
+      if (!a.healthy || a.closed || active !== a) return;
+      // A fresh registration alone says nothing about either live route. A
+      // flapping connection keeps its backoff and emits at most one warning.
+      if (!a.busyDelay && a.steadyBeats < 3) {
+        a.steadyBeats++;
+        if (a.steadyBeats === 3) {
+          a.retryDelay = retryMs;
+          a.diagnostics.delete("connection");
+          a.diagnostics.delete("pressure");
+        }
+      }
+      if (typeof count !== "number" || count === a.attentionCount) return;
       a.attentionCount = count;
       status(a);
-    }).catch(() => {
-      unavailable(a, "shared service is unavailable; reconnecting automatically. File-backed history remains available.");
+    }).catch(error => {
+      const reason = error instanceof FlowRequestTimeoutError ? "shared service heartbeat timed out" : "shared service is unavailable";
+      unavailable(a, `${reason}; reconnecting automatically. File-backed history remains available.`);
     }).finally(() => { delete a.heartbeatTask; });
     a.heartbeatTask = task;
     await task;
@@ -222,6 +269,7 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
     if (!a || a.closed) return;
     a.closed = true;
     a.controller.abort();
+    clearWarning(a);
     if (a.timer) clearInterval(a.timer);
     if (a.retry) clearTimeout(a.retry);
     if (a.flush) clearTimeout(a.flush);
@@ -238,7 +286,10 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
     await a.delivery?.catch(deliveryFailed);
     const finalBatch = a.queue;
     a.queue = []; a.bytes = 0;
-    if (a.connection && a.healthy && finalBatch.length) await deliver(a.connection, finalBatch).catch(deliveryFailed);
+    if (finalBatch.length) {
+      if (a.connection && a.healthy) await deliver(a.connection, finalBatch).catch(deliveryFailed);
+      else deliveryFailed();
+    }
     await a.connection?.close().catch(() => undefined);
   }
   function attach(ctx: ExtensionContext): Promise<Connection | undefined> {
@@ -249,7 +300,7 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
     const a: Attachment = {
       ctx, cwd, workspaceId, piSessionId, observeMessage: createMessageObserver(piSessionId, workspaceId),
       controller: new AbortController(), closed: false,
-      healthy: false, publishing: false, inFlight: 0, queue: [], bytes: 0, retryDelay: retryMs,
+      healthy: false, publishing: false, inFlight: 0, queue: [], bytes: 0, retryDelay: retryMs, steadyBeats: 0, busyDelay: 0,
       unsubscribe: [], diagnostics: new Set(),
     };
     active = a;
@@ -281,8 +332,7 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
         if (a.closed || active !== a) { await connection.close(); return undefined; }
         a.connection = connection; a.healthy = true; a.connectedBefore = true;
         a.attentionCount = 0;
-        a.retryDelay = retryMs;
-        a.diagnostics.delete("connection");
+        clearWarning(a);
         a.timer = setInterval(() => { void heartbeat(a); }, heartbeatMs);
         a.timer.unref();
         scheduleFlush(a);

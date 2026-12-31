@@ -89,15 +89,23 @@ Backend API: `startSharedService({ agentDir, port, ...testLimits })` resolves a 
 descriptor and awaits the service lifecycle. Client API:
 `connectFlowService({ agentDir, cwd, sessionId, port?, idleMs?, signal? })` exposes
 `{ url, workspaceId, heartbeat(): Promise<number | void>, publish(events: readonly unknown[]): Promise<void>, close(): Promise<void> }`.
-Close unregisters only that client, never kills the shared service. A 404 heartbeat re-registers a
-still-live attachment. Transport failures are non-fatal to Pi. Failed startup, heartbeat or bus delivery
+Close unregisters only that client, never kills the shared service. Either heartbeat or ingest can
+be first after a window resumes. On 404, both share an in-flight renewal of the original lease;
+ingest resends the original body once. Close joins a pending renewal before unregistering.
+Heartbeat and ingest have a 3 s response deadline, below the normal heartbeat interval. Discovery,
+registration and unregister keep their 1 s deadlines. Transport failures are non-fatal to Pi.
+Failed startup, heartbeat or bus delivery
 starts automatic reconnection with bounded exponential backoff; no operator command is required for
 ordinary service loss. Reconnection uses the same authenticated discovery and startup election as the
 first attachment, so it can reuse a live daemon or start a replacement without taking ownership of its
 lifetime. `/dashboard serve` can request an immediate attempt. Pending attachments and recovery share
 one connection attempt; stop, shutdown and session replacement cancel scheduled retries, invalidate
 late callbacks and close late connections. The Pi footer reports the interruption without
-publishing an authenticated link into the interactive editor.
+publishing an authenticated link into the interactive editor. After the first connection, short
+interruptions appear in the footer immediately but only produce a warning after a heartbeat interval.
+A new registration cancels a pending connection warning. It takes three successful heartbeats without
+another failure or backpressure to reset reconnect backoff and rearm warnings. Startup and actual
+queue drops still warn immediately. Headless recovery repeats the link only if it changed.
 
 The Pi adapter batches bus delivery behind one in-flight request. Queued and in-flight events share
 one outstanding budget of 256 events / 1 MiB. An ambiguous delivery is retried with identical event
@@ -110,7 +118,8 @@ compatible bus-only producers should persist their own history if durable recove
 A bus event that would jump a sequence gap is buffered at the tailer until the next file scan,
 not applied past history the tailer has not read. Each workspace admits at most
 256 pending events / 1 MiB. A duplicate consumes no extra slot. Saturation returns HTTP 503
-so the client can retry the same IDs and signal an outage instead of accepting lost traffic.
+on ingest. The client keeps heartbeating and retries the same IDs in order, starting at 250 ms
+and backing off to 2 s. A sustained delay gets its own warning, not a service restart.
 Contiguous traffic remains immediate. At each scan the queue drains in sequence per stream
 when contiguous or when the backlog clears. A bus-only gap waits at most 15 seconds plus
 one scan. A log identified from parsed events keeps its own stream protected while it makes

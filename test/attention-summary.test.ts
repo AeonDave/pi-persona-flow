@@ -113,6 +113,17 @@ test("catalog and heartbeat report isolated workspace counts that expire and evi
     assert.equal(registry.clientCount, 2, "a missing lease still reattaches");
     assert.equal(await a.client.heartbeat(), 1);
 
+    // After a pause, the first packet from this window may be telemetry, not a heartbeat.
+    now += 120_001;
+    await b.client.heartbeat();
+    assert.equal(registry.sweep(), 1);
+    await a.client.publish([contextEvent(a.id, 2)]);
+    assert.equal(registry.clientCount, 2, "ingest renews its own expired lease");
+    assert.equal((register.mock.calls.at(-1)!.arguments[0] as WorkspaceRegistration).clientId, a.clientId);
+    assert.equal(registry.resolve(a.id)!.cursor, 2, "the triggering event is delivered exactly once");
+    assert.equal(await b.client.heartbeat(), 1);
+    now += DEFAULT_STALE_AFTER_MS + 1;
+
     await b.client.close();
     await attach("gamma");
     assert.equal(await a.client.heartbeat(), 0, "an evicted workspace no longer contributes to the total");
