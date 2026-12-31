@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { createGraphState, reduceTelemetry, entityKey, markStale, MAX_AGENTS, MAX_STREAMS, MAX_TOOLS, type GraphState } from "../src/reducer.ts";
-import { TELEMETRY_VERSION, type TelemetryEvent, type TelemetryEventType } from "../shared/protocol.ts";
+import { createGraphState, reduceTelemetry, entityKey, markStale, MAX_AGENTS, MAX_STREAMS, MAX_TOOLS, terminalTool, type GraphState } from "../src/reducer.ts";
+import { parseTelemetryEvent, TELEMETRY_VERSION, type TelemetryEvent, type TelemetryEventType } from "../shared/protocol.ts";
 
 function event<T extends TelemetryEventType>(
   type: T,
@@ -430,4 +430,85 @@ test("a stale stream comes back on a heartbeat that reports no status of its own
   // And a stream this consumer never guessed about is untouched by any of it.
   const stopped = reduceTelemetry(state, event("instance.stopped", { reason: "exit" }, { seq: 4, ts: 1_700_000_200_002 }));
   assert.equal(stopped.instances[KEY]?.status, "stopped");
+});
+
+for (const version of [1, 2]) test(`v${version}: only an explicit stop closes an unreported call, and it does not become a failure`, () => {
+  const wire = (type: TelemetryEventType, seq: number, payload: object): TelemetryEvent => {
+    const parsed = parseTelemetryEvent({ version, producerId: "pi-persona", producerVersion: "1.10.5", id: `s1:${seq}`, seq,
+      ts: 1_000 + seq, sessionId: "s1", workspaceId: "0123456789abcdef01234567", type, payload });
+    assert.ok(parsed, type);
+    return parsed;
+  };
+  const call = (index: number, status: string) => ({ callId: `c${index}`, agentId: "supervisor", name: "read", status });
+  const outcomes = ["failed", "failed", "done", "done", "done"];
+  const log = [wire("instance.started", 1, instance)];
+  for (let index = 0; index < 6; index += 1) log.push(wire("tool.started", index + 2, call(index, "running")));
+  outcomes.forEach((status, index) => log.push(wire("tool.finished", index + 8, { ...call(index, status), durationMs: 5 })));
+  const statuses = (graph: GraphState) => Object.values(graph.tools).map((tool) => tool.status);
+
+  const before = log.reduce(reduceTelemetry, createGraphState());
+  assert.deepEqual(statuses(before), [...outcomes, "running"]);
+  const silent = markStale(before, 1_000_000, 100);
+  assert.equal(silent.instances["pi-persona::s1"]?.status, "stale");
+  assert.deepEqual(silent.tools, before.tools, "silence never changes a recorded status");
+
+  const stop = wire("instance.stopped", 13, { reason: "closed" });
+  const live = reduceTelemetry(silent, stop);
+  assert.deepEqual(statuses(live), [...outcomes, "no outcome"]);
+  assert.equal(live.tools["pi-persona::s1::c5"]?.endedAt, 1_013);
+  assert.equal(live.tools["pi-persona::s1::c5"]?.durationMs, undefined, "closing time is not a measured duration");
+  assert.deepEqual([...log, stop].reduce(reduceTelemetry, createGraphState()).tools, live.tools, "replay agrees at the same point");
+
+  const resumed = reduceTelemetry(live, wire("instance.started", 14, instance));
+  assert.deepEqual(resumed.tools, live.tools, "a resumed session does not reopen the call");
+  const late = reduceTelemetry(live, wire("tool.finished", 14, { ...call(5, "done"), durationMs: 7 }));
+  assert.equal(late.tools["pi-persona::s1::c5"]?.status, "done", "a reported result always wins");
+  assert.equal(late.tools["pi-persona::s1::c5"]?.durationMs, 7);
+});
+
+test("a stop closes calls whatever in-flight word their producer uses, only in its own stream", () => {
+  let state = createGraphState();
+  const call = { callId: "c", agentId: "supervisor", name: "read" };
+  state = reduceTelemetry(state, event("tool.started", { ...call, status: "executing" }));
+  state = reduceTelemetry(state, event("tool.started", { ...call, status: "executing" }, { sessionId: "s2" }));
+  state = reduceTelemetry(state, { ...event("tool.started", { ...call, status: "executing" }), producerId: "other" });
+  state = reduceTelemetry(state, event("instance.stopped", { reason: "exit" }, { seq: 2 }));
+  assert.equal(state.tools["pi-persona::s1::c"]?.status, "no outcome");
+  assert.equal(state.tools["pi-persona::s2::c"]?.status, "executing");
+  assert.equal(state.tools["other::s1::c"]?.status, "executing");
+});
+
+test("a conflicting tool finish does not inherit the previous owner's key, timestamp or measurement", () => {
+  const prior = { callId: "c", agentId: "worker-a", name: "read" };
+  let graph = reduceTelemetry(createGraphState(), event("tool.started", { ...prior, status: "running" }, { ts: 1 }));
+  graph = reduceTelemetry(graph, event("tool.finished", { ...prior, status: "done", durationMs: 125 }, { seq: 2, ts: 2 }));
+  graph = reduceTelemetry(graph, event("tool.finished", { ...prior, agentId: "worker-b", status: "failed" }, { seq: 3, ts: 3 }));
+  const result = graph.tools["pi-persona::s1::c"]!;
+  assert.equal(result.agentKey, "pi-persona::s1::worker-b");
+  assert.equal(result.startedAt, 3);
+  assert.equal(result.durationMs, undefined);
+});
+
+test("a wire status that spells the derived one is still a call in flight", () => {
+  const start = event("tool.started", { callId: "c", agentId: "supervisor", name: "read", status: "no outcome" });
+  assert.ok(parseTelemetryEvent(start), "the contract leaves the in-flight word to the producer");
+  let state = reduceTelemetry(createGraphState(), start);
+  assert.equal(terminalTool(state.tools["pi-persona::s1::c"]!), false);
+  state = reduceTelemetry(state, event("instance.stopped", { reason: "exit" }, { seq: 2 }));
+  assert.equal(terminalTool(state.tools["pi-persona::s1::c"]!), true);
+});
+
+test("an agent ending or being cleared is not evidence about its open calls", () => {
+  const added = { id: "run", label: "run", kind: "subagent", status: "running" as const };
+  for (const end of [
+    event("agent.removed", { id: "run", status: "failed" }, { seq: 3 }),
+    event("agent.updated", { id: "run", patch: { status: "failed" } }, { seq: 3 }),
+    event("agent.cleared", {}, { seq: 3 }),
+  ]) {
+    let state = reduceTelemetry(createGraphState(), event("agent.added", added));
+    state = reduceTelemetry(state, event("tool.started", { callId: "c", agentId: "run", name: "read", status: "running" }, { seq: 2 }));
+    state = reduceTelemetry(state, end);
+    assert.equal(state.tools["pi-persona::s1::c"]?.status, "running", end.type);
+    assert.equal(state.tools["pi-persona::s1::c"]?.endedAt, undefined, end.type);
+  }
 });

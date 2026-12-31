@@ -1,10 +1,11 @@
 /** @vitest-environment jsdom */
-import { act, createElement } from "react";
+import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import type { TelemetryEvent } from "../../shared/protocol";
+import { createGraphState, reduceTelemetry, type GraphState } from "../../src/reducer";
 import { Timeline } from "./Timeline";
-import { reconcileFilters, type Filters } from "./state";
+import { reconcileFilters, TIMELINE_WINDOW, useTimelineView, type Filters } from "./state";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -47,7 +48,7 @@ describe("timeline controls", () => {
     expect(slider(host).value).toBe("0");
     act(() => { reviewButton(host).click(); });
     expect(onCursor).toHaveBeenCalledWith(0);
-    expect(host.querySelector(".timeline-foot .mono")?.textContent).toBe("NOW / FOLLOWING RECORDED ORDER");
+    expect(host.querySelector(".timeline-foot .mono")?.textContent).toBe("NOW / FOLLOWING LATEST EVENT");
   });
 
   it("refuses review and replay while the window is empty", () => {
@@ -106,6 +107,130 @@ describe("timeline controls", () => {
   });
 });
 
+const failedTool = (seq: number): TelemetryEvent => ({
+  ...event(seq), type: "tool.finished", payload: { callId: `c-${seq}`, agentId: "a1", name: "bash", status: "failed" },
+} as unknown as TelemetryEvent);
+const signalButton = (host: HTMLElement, name: "Previous" | "Next"): HTMLButtonElement => host.querySelector<HTMLButtonElement>(`[aria-label="${name} signal"]`)!;
+const unavailable = (button: HTMLButtonElement) => button.getAttribute("aria-disabled") === "true";
+const reason = (host: HTMLElement) => host.querySelector(".event-pills [data-signal]")?.textContent;
+const announced = (host: HTMLElement) => host.querySelector(".timeline [aria-live]")?.textContent;
+
+describe("timeline signals", () => {
+  const events = [event(1), failedTool(2), event(3), failedTool(4), event(5)];
+
+  it("marks recorded signals on the existing ticks without a second slider", () => {
+    const { host } = show(events, 2);
+    const ticks = [...host.querySelectorAll<HTMLElement>(".ticks i")];
+    expect(ticks.map(tick => tick.dataset.signal)).toEqual([undefined, "tool", undefined, "tool", undefined]);
+    expect(ticks.map(tick => tick.dataset.past)).toEqual(["true", "true", "true", "false", "false"]);
+    expect(ticks[3]!.style.left).toBe("75%");
+    expect(host.querySelectorAll("input")).toHaveLength(1);
+  });
+
+  it("seeks to the exact adjacent signal and skips the selected one", () => {
+    const { host, onCursor, onPlay } = show(events, 1);
+    expect(unavailable(signalButton(host, "Previous"))).toBe(true);
+    act(() => { signalButton(host, "Next").click(); });
+    expect(onCursor).toHaveBeenLastCalledWith(3);
+
+    show(events, 3);
+    expect(unavailable(signalButton(host, "Next"))).toBe(true);
+    act(() => { signalButton(host, "Previous").click(); });
+    expect(onCursor).toHaveBeenLastCalledWith(1);
+    expect(onPlay).not.toHaveBeenCalled();
+  });
+
+  it("reaches the newest signal from live even when it is the last event", () => {
+    // LIVE has selected nothing yet: skipping the last row would hide the failure that just landed.
+    const { host, onCursor } = show(events.slice(0, 4), undefined);
+    // Arriving traffic is not a jump: LIVE must never read out like an alert.
+    expect(announced(host)).toBe("");
+    expect(unavailable(signalButton(host, "Next"))).toBe(true);
+    act(() => { signalButton(host, "Previous").click(); });
+    expect(onCursor).toHaveBeenLastCalledWith(3);
+  });
+
+  it("stops at the extremes without wrapping, losing focus or stopping playback", () => {
+    const { host, onCursor, onPlay } = show(events, 3, true);
+    const next = signalButton(host, "Next");
+    next.focus();
+    act(() => { next.click(); });
+    expect(onCursor).not.toHaveBeenCalled();
+    expect(onPlay).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(next);
+    // A natively disabled button would drop keyboard focus on arrival at the last signal.
+    expect(next.disabled).toBe(false);
+  });
+
+  it("cancels playback like every other manual seek", () => {
+    const { host, onCursor, onPlay } = show(events, 2, true);
+    act(() => { signalButton(host, "Next").click(); });
+    expect(onPlay).toHaveBeenCalledOnce();
+    expect(onCursor).toHaveBeenLastCalledWith(3);
+  });
+
+  it("offers no target when the window has no signal", () => {
+    for (const rows of [[], [event(1), event(2)]]) {
+      const { host, onCursor } = show(rows, undefined);
+      for (const name of ["Previous", "Next"] as const) {
+        expect(unavailable(signalButton(host, name))).toBe(true);
+        act(() => { signalButton(host, name).click(); });
+      }
+      expect(onCursor).not.toHaveBeenCalled();
+      expect(host.querySelector("[data-signal]")).toBeNull();
+    }
+  });
+
+  it("explains only the selected event, never one still ahead", () => {
+    const { host } = show(events, 2);
+    expect(reason(host)).toBeUndefined();
+    expect(host.textContent).not.toContain("Tool failed");
+    expect(slider(host).getAttribute("aria-valuetext")).not.toContain("Signal");
+
+    show(events, 3);
+    expect(reason(host)).toBe("Tool failed");
+    expect(host.querySelector(".event-pills")?.textContent).toContain("Tool Finished");
+    expect(slider(host).getAttribute("aria-valuetext")).toMatch(/^4 of 5 · Tool Finished · .+ · Signal: Tool failed$/);
+  });
+
+  it("lands on the recorded event of the frozen window and announces only that jump", () => {
+    const fold = (graph: GraphState, rows: TelemetryEvent[]) => rows.reduce(reduceTelemetry, graph);
+    const row = (seq: number) => seq === 5 || seq === 60 || seq === 130 ? failedTool(seq) : { ...event(seq), payload: {} } as TelemetryEvent;
+    const rows = Array.from({ length: 150 }, (_, index) => row(index + 1));
+    let view!: ReturnType<typeof useTimelineView>;
+    let cursor: number | undefined;
+    function Host({ graph }: { graph: GraphState }) {
+      const [position, setPosition] = useState<number>();
+      cursor = position;
+      view = useTimelineView(graph, position);
+      return createElement(Timeline, { events: view.events, playing: false, cursor: position, onPlay: () => {}, onCursor: setPosition });
+    }
+    const { host, root } = show([], undefined);
+    const graph = fold(createGraphState(), rows);
+    act(() => { root.render(createElement(Host, { graph })); });
+    // Event 5 is retained by the log but is outside the slider's window: no marker, no target.
+    expect(host.querySelectorAll(".ticks [data-signal]")).toHaveLength(2);
+    expect(announced(host)).toBe("");
+
+    act(() => { signalButton(host, "Previous").click(); });
+    expect(view.graph.events.at(-1)?.seq).toBe(130);
+    act(() => { root.render(createElement(Host, { graph: fold(graph, [failedTool(151), failedTool(152)]) })); });
+    expect(unavailable(signalButton(host, "Next"))).toBe(true);
+    act(() => { signalButton(host, "Previous").click(); });
+    expect(view.events).toHaveLength(TIMELINE_WINDOW);
+    expect(view.events[cursor!]?.seq).toBe(60);
+    expect(view.graph.events.at(-1)?.seq).toBe(60);
+    expect(announced(host)).toBe("Tool failed, event 30 of 120");
+    expect(unavailable(signalButton(host, "Previous"))).toBe(true);
+
+    act(() => { host.querySelector<HTMLButtonElement>('[aria-label="Previous event"]')!.click(); });
+    expect(announced(host)).toBe("");
+    act(() => { host.querySelector<HTMLButtonElement>('[aria-label="Next event"]')!.click(); });
+    expect(reason(host)).toBe("Tool failed");
+    expect(announced(host)).toBe("");
+  });
+});
+
 describe("scope filters", () => {
   const base: Filters = { instance: "", persona: "", channel: "all", attention: "all" };
 
@@ -122,5 +247,89 @@ describe("scope filters", () => {
 
     const kept: Filters = { ...base, instance: "pi-persona::alpha", persona: "operator" };
     expect(reconcileFilters(kept, { "pi-persona::alpha": {} }, ["operator"])).toBe(kept);
+  });
+});
+
+describe("replay timer", () => {
+  const log = (length: number) => Array.from({ length }, (_, index) => event(index + 1));
+  const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+
+  it("enters review 900ms after play although traffic keeps replacing the callbacks", () => {
+    vi.useFakeTimers();
+    try {
+      // App hands down a new onCursor with the deltas: restarting the step on each one postpones it forever.
+      const harness = show(log(3), undefined, true);
+      const stale = [harness.onCursor];
+      advance(300);
+      harness.onCursor = vi.fn(); stale.push(harness.onCursor);
+      show(log(4), undefined, true);
+      advance(300);
+      const latest = harness.onCursor = vi.fn();
+      show(log(5), undefined, true);
+      advance(299);
+      expect(latest).not.toHaveBeenCalled();
+      advance(1);
+      expect(latest).toHaveBeenCalledExactlyOnceWith(0);
+      for (const callback of stale) expect(callback).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each([
+    { change: "grows", from: 3, to: 5, cursor: 2, next: 3, stops: 0 },
+    { change: "shrinks", from: 5, to: 2, cursor: 1, next: undefined, stops: 1 },
+  ])("judges the end of a window that $change by its length at the tick", ({ from, to, cursor, next, stops }) => {
+    vi.useFakeTimers();
+    try {
+      const harness = show(log(from), cursor, true);
+      advance(600);
+      show(log(to), cursor, true);
+      const stop = harness.onPlay = vi.fn();
+      show(log(to), cursor, true);
+      advance(300);
+      expect(harness.onCursor).toHaveBeenCalledExactlyOnceWith(next);
+      expect(stop).toHaveBeenCalledTimes(stops);
+    } finally { vi.useRealTimers(); }
+  });
+
+  // Stateful like App, so pause, seek and the end of the replay really flip `playing`.
+  function replay() {
+    const moved = vi.fn<(value: number | undefined) => void>();
+    function Replay() {
+      const [playing, setPlaying] = useState(true);
+      const [cursor, setCursor] = useState<number>();
+      return createElement(Timeline, { events: log(3), playing, cursor, onPlay: () => setPlaying(value => !value), onCursor: value => { moved(value); setCursor(value); } });
+    }
+    const host = document.createElement("div");
+    document.body.append(host);
+    live = { host, root: createRoot(host), onCursor: moved, onPlay: vi.fn<() => void>() };
+    act(() => { live!.root.render(createElement(Replay)); });
+    return { host, moved };
+  }
+
+  it("steps every 900ms to the end, returns to live and leaves no timer behind", () => {
+    vi.useFakeTimers();
+    try {
+      const { host, moved } = replay();
+      for (let step = 0; step < 4; step++) advance(900);
+      expect(moved.mock.calls).toEqual([[0], [1], [2], [undefined]]);
+      expect(playButton(host).getAttribute("aria-label")).toBe("Play replay");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each([
+    { action: "pause", label: "Pause replay", calls: [[0]] },
+    { action: "a manual seek", label: "Next event", calls: [[0], [1]] },
+  ])("drops the pending step after $action", ({ label, calls }) => {
+    vi.useFakeTimers();
+    try {
+      const { host, moved } = replay();
+      advance(900);
+      advance(600);
+      act(() => { host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click(); });
+      expect(vi.getTimerCount()).toBe(0);
+      advance(3000);
+      expect(moved.mock.calls).toEqual(calls);
+    } finally { vi.useRealTimers(); }
   });
 });

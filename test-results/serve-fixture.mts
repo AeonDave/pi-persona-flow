@@ -56,8 +56,10 @@ for (let index = 2; index <= 10; index += 1) {
 
 const observer = { producerId: "pi-persona-flow", producerVersion: "0.3.2", sessionId: "3fc7824a-ebf8-45e3-bf31-b632016ac80e" };
 raw.push(
-  { ...observer, seq: 1, type: "flow.usage", payload: { piSessionId: "alpha", source: "assistant", input: 2234, output: 831, cacheRead: 12000, cacheWrite: 500, costUsd: .0673, extra: "CANARY" } },
-  { ...observer, seq: 2, type: "flow.usage", payload: { piSessionId: "alpha", source: "toolResult", input: 654, output: 50, cacheRead: 0, cacheWrite: 0 } },
+  { ...observer, seq: 1, type: "flow.usage", payload: { piSessionId: "alpha", source: "assistant", input: 2234, output: 831, cacheRead: 12000, cacheWrite: 500, costUsd: .0673, extra: "CANARY",
+    route: { provider: "openrouter", model: "z-ai/glm-5.3:free", basis: "response", key: "CANARY" }, reasoning: 212, costSource: "catalog" } },
+  { ...observer, seq: 2, type: "flow.usage", payload: { piSessionId: "alpha", source: "toolResult", input: 654, output: 50, cacheRead: 0, cacheWrite: 0,
+    receipt: { kind: "run", via: "intercom", runId: "run-1", label: "CANARY" } } },
   { ...observer, seq: 3, type: "flow.job", payload: { piSessionId: "alpha", tool: "timer", id: "timer-2", deadline: ts + 120000, label: "CANARY" } },
 );
 const alpha = { producerId: "pi-persona", producerVersion: "2.0.0", sessionId: "alpha" };

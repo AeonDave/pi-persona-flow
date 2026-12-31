@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Bot, CircleDot, GitFork, Layers, Radio, Server, Terminal, Users } from "lucide-react";
-import type { GraphState } from "../../src/reducer";
+import { CONTEXT_ALERT_PERCENT, type GraphState } from "../../src/reducer";
 import type { UsageObservation } from "../../shared/protocol";
 import { usageBySession } from "./observations";
 import { UsageChip } from "./Usage";
@@ -110,7 +110,7 @@ function GraphNode({ node, graph, active, onSelect }: {
       <span className="node-status"><i />{status}{span && <time>{span}</time>}</span>
       {entity.type !== "peer" && <span className="node-detail">{agent?.review ? `Critic: ${agent.review.status}` : detail || kind}</span>}
     </>}
-    {contextPercent !== undefined && <span className="node-context" title={`Context window: ${contextPercent}%`}>
+    {contextPercent !== undefined && <span className="node-context" data-high={contextPercent >= CONTEXT_ALERT_PERCENT} title={`Context window: ${contextPercent}%`}>
       {Math.round(contextPercent)}%<span><i style={{width: `${Math.min(100, contextPercent)}%`}} /></span>
     </span>}
   </button>;

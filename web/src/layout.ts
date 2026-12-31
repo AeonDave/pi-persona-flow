@@ -34,9 +34,10 @@ export function canvasSurfaceSize(width: number, height: number, devicePixelRati
 }
 
 function statusColor(status: string): string {
-  if (["failed", "stale"].includes(status)) return COLORS.red;
-  if (["done", "stopped", "removed"].includes(status)) return COLORS.muted;
-  if (["waiting", "queued", "idle"].includes(status)) return COLORS.amber;
+  // Same meaning as .status-dot: red failed, amber wants a look, silence is not a failure.
+  if (status === "failed") return COLORS.red;
+  if (["done", "stopped", "removed", "idle"].includes(status)) return COLORS.muted;
+  if (["waiting", "queued", "stale"].includes(status)) return COLORS.amber;
   return COLORS.cyan;
 }
 const SIBLING_GAP = 10;
@@ -53,9 +54,9 @@ export function siblingColumns(count: number, available: number): { cols: number
   return { cols, itemWidth };
 }
 
-function toolColor(status: string): string {
-  if (status === "failed") return COLORS.red;
-  if (liveTool(status)) return COLORS.cyan;
+function toolColor(tool: ToolView): string {
+  if (tool.status === "failed") return COLORS.red;
+  if (liveTool(tool)) return COLORS.cyan;
   return COLORS.muted;
 }
 
@@ -71,7 +72,7 @@ function placeToolChips(owner: Rect, { visible, hidden }: ReturnType<typeof rank
     rects.push({
       x: owner.x + 8 + index * (chipW + gap), y: chipY, width: chipW, height: chipH,
       entity: { type: "tool", key: tool.key }, streamKey: owner.streamKey,
-      color: toolColor(tool.status), label: tool.name, status: tool.status,
+      color: toolColor(tool), label: tool.name, status: tool.status,
       detail: unresolvedOwner(tool, graph) ? `Unresolved owner: ${tool.agentId}` : undefined,
     });
   });

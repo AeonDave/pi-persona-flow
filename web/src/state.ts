@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { parseTelemetryEvent, type TelemetryEvent } from "../../shared/protocol";
 import type { WorkspaceCatalog, WorkspaceSummary } from "../../shared/workspaces";
-import { createGraphState, entityKey, fallbackInstance, MAX_EVENTS, reduceTelemetry, type AgentView, type GraphState, type InstanceView } from "../../src/reducer";
+import { createGraphState, entityKey, fallbackInstance, MAX_EVENTS, reduceTelemetry, terminalTool, type AgentView, type GraphState, type InstanceView } from "../../src/reducer";
 
 import { attentionItems, type AttentionItem } from "../../src/attention";
 export { attentionItems, type AttentionItem };
@@ -41,10 +41,20 @@ function snapshotFrame(value: unknown): SnapshotFrame | undefined {
   };
 }
 
+/** The service outlives an update, while a page reload already loads this build. An older service
+ * forwards an attempt it does not know as a bare envelope: accept its place in the sequence, or the
+ * next event would report a gap that never happened. The reducer ignores the empty payload. */
+function bareAttempt(value: unknown): TelemetryEvent | undefined {
+  const { type, payload } = (value ?? {}) as { type?: unknown; payload?: unknown };
+  if (type !== "agent.attempt" || !payload || typeof payload !== "object" || Object.keys(payload).length) return undefined;
+  const envelope = parseTelemetryEvent({ ...value as object, type: "agent.attempt.bare" });
+  return envelope && { ...envelope, type } as TelemetryEvent;
+}
+
 function deltaFrame(value: unknown): DeltaFrame | undefined {
   if (!value || typeof value !== "object") return undefined;
   const candidate = value as { cursor?: unknown; event?: unknown };
-  const event = parseTelemetryEvent(candidate.event);
+  const event = parseTelemetryEvent(candidate.event) ?? bareAttempt(candidate.event);
   if (!Number.isSafeInteger(candidate.cursor) || (candidate.cursor as number) < 1 || !event) return undefined;
   return { cursor: candidate.cursor as number, event };
 }
@@ -310,8 +320,16 @@ export function useDashboard(): DashboardState {
 export const TIMELINE_WINDOW = 120;
 
 export interface TimelineView {
-  /** Truncated log or missing sequence numbers: older entities may not be reconstructible. */
+  /** Pin the displayed log before seeking so a concurrent delta cannot shift a chosen position. */
+  freeze: () => void;
+  /** Review only: older entities may not be reconstructible. */
   incomplete: boolean;
+  /** Capacity of the complete retained workspace log (frozen in review), not of the slider or cursor prefix. */
+  atLimit: boolean;
+  /** Known sequence gaps in the workspace graph being rendered, without future events in review. */
+  hasKnownGaps: boolean;
+  /** The streams those gaps belong to, by exact key. A stream here may have no instance view. */
+  gapStreams: readonly string[];
   /** The event window the slider addresses. REVIEW holds it completely still: its length does not grow
    *  while deltas arrive, so a slider count that stops moving mid-review is the freeze, not a stale frame. */
   events: readonly TelemetryEvent[];
@@ -356,6 +374,9 @@ export function useTimelineView(graph: GraphState, cursor: number | undefined): 
   if (cursor === undefined) frozen.current = undefined;
   else if (frozen.current === undefined && graph.events.length > 0) frozen.current = graph.events;
   const log = frozen.current ?? graph.events;
+  const freeze = useCallback(() => {
+    if (log.length) frozen.current = log;
+  }, [log]);
   const events = useMemo(() => log.slice(-TIMELINE_WINDOW), [log]);
   const replay = useRef<ReplayCache | undefined>(undefined);
   const reviewed = useMemo(() => {
@@ -381,12 +402,18 @@ export function useTimelineView(graph: GraphState, cursor: number | undefined): 
     replay.current = next;
     return next.graph;
   }, [cursor, log, events.length]);
-  const incomplete = !!reviewed && (log.length >= MAX_EVENTS || Object.keys(reviewed.gaps).length > 0);
-  return { events, graph: reviewed ?? graph, incomplete };
+  const visible = reviewed ?? graph;
+  const atLimit = log.length >= MAX_EVENTS;
+  // Replaying a full window from an empty graph can manufacture a gap starting
+  // at 1 for each stream whose first event aged out. Only interior jumps prove
+  // a discontinuity in that replay. The capacity warning still covers its start.
+  const gapStreams = Object.keys(visible.gaps)
+    .filter(key => !(reviewed && atLimit) || visible.gaps[key]!.some(gap => gap.from > 1));
+  const hasKnownGaps = gapStreams.length > 0;
+  return { events, freeze, graph: visible, atLimit, hasKnownGaps, gapStreams, incomplete: !!reviewed && (atLimit || hasKnownGaps) };
 }
 
-/** A stopped or stale stream's children keep whatever status they last reported — the reducer will not
- *  guess a terminal state it never observed — so liveness on screen has to be read from the stream. */
+/** Explicit stop closes outstanding work; a stale notice does not. Neither stream is live. */
 export function liveStream(status: string): boolean {
   return status !== "stopped" && status !== "stale";
 }
@@ -398,10 +425,6 @@ export function liveAgent(status: string): boolean {
   return status !== "done" && status !== "stopped" && status !== "failed" && status !== "removed";
 }
 
-function liveToolWork(status: string): boolean {
-  return status !== "done" && status !== "failed";
-}
-
 /** A peer row is keyed `producer::observer::observed`. The observer stream is every prefix that
  *  already exists as a filtered instance key — the same walk the reducer uses when pruning. */
 function peerObservedBy(peerKey: string, sessions: Set<string>): boolean {
@@ -409,6 +432,11 @@ function peerObservedBy(peerKey: string, sessions: Set<string>): boolean {
     if (sessions.has(peerKey.slice(0, cut))) return true;
   }
   return false;
+}
+
+/** The stream whose snapshot reported this peer row. Segments escape ":", so the cut is exact. */
+export function peerObserver(peerKey: string): string {
+  return peerKey.slice(0, peerKey.lastIndexOf("::"));
 }
 
 /** The instance card a peer/exocom endpoint key refers to. Both are `producer::observer::observed`
@@ -487,7 +515,7 @@ export function livePresence(graph: GraphState, includeFinished = false): GraphS
   const roster = Object.fromEntries(Object.entries(graph.agents).filter(([, agent]) => sessions.has(entityKey(agent.producerId, agent.sessionId))));
   const liveToolOwners = new Set<string>();
   for (const tool of Object.values(graph.tools)) {
-    if (sessions.has(entityKey(tool.producerId, tool.sessionId)) && liveToolWork(tool.status)) liveToolOwners.add(tool.agentKey);
+    if (sessions.has(entityKey(tool.producerId, tool.sessionId)) && !terminalTool(tool)) liveToolOwners.add(tool.agentKey);
   }
   const agents = includeFinished ? roster : Object.fromEntries(Object.entries(roster).filter(([, agent]) => liveAgent(agent.status) || liveToolOwners.has(agent.key)));
   const liveAgentKeys = new Set(Object.keys(agents));
@@ -538,7 +566,7 @@ export function filterGraph(graph: GraphState, filters: Filters): GraphState {
 /**
  * Drop a scope selection whose option is no longer on offer.
  *
- * A controlled `<select>` with no matching option displays row 0 — "All instances" — while the filter
+ * A controlled `<select>` with no matching option displays row 0 — "All streams" — while the filter
  * still holds the key of the instance that went away. `filterGraph` then matches nothing: an empty
  * canvas the user cannot clear, because re-picking the row the browser already shows fires no change
  * event. Reconciling the state with the list is what the user is already looking at.

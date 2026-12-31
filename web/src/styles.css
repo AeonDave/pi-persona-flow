@@ -41,6 +41,7 @@ button, .select-wrap, .search-box { transition: background-color .14s, border-co
 }
 .icon-button:hover:not(:disabled), .icon-button[aria-expanded="true"] { color: var(--text); background: var(--line); }
 .text-button, .history-more { font-size: 12px; font-weight: 500; color: var(--accent); }
+.text-button, .history-more, .segmented button { min-height: 24px; }
 .text-button:hover:not(:disabled), .history-more:hover { text-decoration: underline; }
 .mobile-button, .scrim { display: none; }
 .app-shell { height: 100vh; height: 100dvh; display: grid; grid-template-rows: var(--header) minmax(0, 1fr); }
@@ -71,8 +72,8 @@ button, .select-wrap, .search-box { transition: background-color .14s, border-co
 .link-state i { box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 12%, transparent); }
 .status-dot { color: var(--subtle); }
 .status-dot:is([data-status="running"],[data-status="active"],[data-status="approved"],[data-status="done"]) { color: var(--accent); }
-.status-dot:is([data-status="failed"],[data-status="stale"],[data-status="exhausted"]) { color: var(--red); }
-.status-dot:is([data-status="waiting"],[data-status="queued"],[data-status*="context"],[data-status="unverified"]) { color: var(--amber); }
+.status-dot:is([data-status="failed"],[data-status="rejected"],[data-status="exhausted"]) { color: var(--red); }
+.status-dot:is([data-status="stale"],[data-status="waiting"],[data-status="queued"],[data-status*="context"],[data-status="unverified"]) { color: var(--amber); }
 .control-room { display: grid; grid-template-columns: 235px minmax(0, 1fr) 310px; min-height: 0; }
 .inspector-closed { grid-template-columns: 235px minmax(0, 1fr); }
 .rail, .inspector { min-width: 0; overflow-y: auto; background: var(--panel); }
@@ -92,7 +93,7 @@ button, .select-wrap, .search-box { transition: background-color .14s, border-co
   background: transparent; text-overflow: ellipsis; border-radius: inherit;
 }
 .select-wrap option { color: var(--text); background: var(--panel); }
-.workspace-menu { width: min(335px, 42vw); border-color: transparent; background: transparent; }
+.workspace-menu { flex: 0 1 min(335px, 42vw); min-width: 0; border-color: transparent; background: transparent; }
 .workspace-menu select { font-size: 14px; font-weight: 500; }
 .workspace-menu svg:first-child { color: var(--accent); }
 .channel-filter { padding: 10px 0 19px; border-bottom: 1px solid var(--line); }
@@ -184,6 +185,7 @@ button, .select-wrap, .search-box { transition: background-color .14s, border-co
 .node-instance .node-status time { margin-left: 4px; }
 .node-detail { display: block; }
 .node-context { position: absolute; right: 12px; top: 24px; flex-direction: column; color: var(--accent); }
+.node-context[data-high="true"] { color: var(--amber); }
 .node-context > span { display: block; width: 36px; height: 4px; background: #3c5157; border-radius: 10px; overflow: hidden; }
 .node-context i { display: block; height: 100%; background: currentColor; }
 .node-tool { z-index: 1; justify-content: center; padding: 0 6px; background: #121b26; border-radius: 5px; }

@@ -3,7 +3,8 @@ import { createGraphState, reduceTelemetry, type GraphState } from "../../src/re
 import type { TelemetryEvent } from "../../shared/protocol";
 import { endpoint } from "./presentation";
 import { livePresence } from "./state";
-import { aggregateUsage, traceRows, usageSamples } from "./observations";
+import { aggregateUsage, traceRows } from "./observations";
+import { usageSamples } from "./usage/select";
 
 function push(graph: GraphState, seq: number, type: string, payload: object, producerId = "pi-persona", sessionId = "a") {
   return reduceTelemetry(graph, { version: 2, id: `${producerId}-${sessionId}-${seq}`, producerId, producerVersion: "2", sessionId,

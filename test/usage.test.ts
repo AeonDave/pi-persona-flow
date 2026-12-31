@@ -39,6 +39,44 @@ test("usage requires bounded integer counts; an absent cost is not zero", () => 
   }
 });
 
+test("assistant dimensions survive the private boundary as a closed projection, never as new token addends", () => {
+  const route = { provider: "openai", model: "gpt-6.2-sol", basis: "response" };
+  const expected = { ...sample, route, reasoning: 3, costUsd: 0, costSource: "catalog", outcome: "error" };
+  const parsed = parseTelemetryEvent({ ...envelope, payload: { ...expected,
+    route: { ...route, apiKey: "CANARY", extra: "CANARY" }, totalTokens: 9999, attempt: "CANARY" } });
+  assert.deepEqual(parsed?.payload, expected);
+  assert.deepEqual(parseTelemetryEvent(parsed), parsed);
+  const old = parseTelemetryEvent({ ...envelope, payload: sample });
+  assert.deepEqual(old?.payload, sample);
+  for (const reasoning of [6, -1, 0.1, "1", null, Infinity]) {
+    assert.deepEqual(parseTelemetryEvent({ ...envelope, payload: { ...sample, reasoning } })?.payload, sample);
+  }
+  assert.deepEqual(parseTelemetryEvent({ ...envelope, payload: { ...sample, reasoning: 0 } })?.payload, { ...sample, reasoning: 0 });
+  for (const source of ["compaction", "branchSummary", "toolResult"]) {
+    assert.deepEqual(parseTelemetryEvent({ ...envelope, payload: { ...expected, source } })?.payload, { ...sample, source, costUsd: 0 });
+  }
+});
+
+test("unknown dimensions, paths and credential-shaped labels fall back to the original counters", () => {
+  const project = (extra: object) => parseTelemetryEvent({ ...envelope, payload: { ...sample, ...extra } })?.payload;
+  for (const value of ["", "a".repeat(129), "x".repeat(90), "C:/private/log", "/home/me/model", "../private", "a//b", "one/two/three/four/five",
+    "file.jsonl", "models/private.gguf", "https://example.com", "id?t=abc", "line\nbreak", "two words", "a@b", "back\\slash",
+    "arn:aws:bedrock:us-east-1:123456789012:inference-profile/x", "sk-live-CANARY", "ghp_CANARY", "openai/sk-CANARY", "Bearer abc", "api_key-test"]) {
+    assert.deepEqual(project({ route: { provider: "openai", model: value, basis: "response" } }), sample, value);
+    assert.deepEqual(project({ route: { provider: value, model: "gpt-5", basis: "request" } }), sample, value);
+  }
+  for (const [provider, model] of [["amazon-bedrock", "us.anthropic.claude-opus-4-5-20251101-v1:0"], ["fireworks", "accounts/fireworks/models/kimi-k3"],
+    ["cloudflare-workers-ai", "@cf/deepseek-ai/deepseek-v4-pro-0813"], ["openrouter", "~openai/gpt-terra-latest"], ["openrouter", "z-ai/glm-5.3:free"],
+    ["qwen-token-plan-cn", "qwen3.8-max"]]) {
+    const route = { provider, model, basis: "request" };
+    assert.deepEqual(project({ route }), { ...sample, route });
+  }
+  assert.deepEqual(project({ route: { provider: "a/b", model: "gpt-5", basis: "request" } }), sample, "a provider is one name");
+  assert.deepEqual(project({ costSource: "provider", outcome: "done" }), sample);
+  assert.deepEqual(project({ costUsd: 0, costSource: "random" }), { ...sample, costUsd: 0 });
+  assert.deepEqual(project({ route: { provider: "openai", model: "gpt-5", basis: "guess" } }), sample);
+});
+
 test("observations survive the store and replay without creating or refreshing instances", () => {
   const make = (seq: number) => {
     const parsed = parseTelemetryEvent({ ...envelope, seq, id: `${envelope.id}:${seq}`, payload: sample });

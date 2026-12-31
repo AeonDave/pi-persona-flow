@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- Explain usage. Rank sessions by tokens, reported USD or missing amounts, and see how many
+  samples have a price. Group the same samples by model, source, price origin or delegated run.
+  Provider-reported amounts, Pi's list rates and reasoning tokens are shown separately.
+  See the observed period, the cached share of input and the average reported rate per row.
+- Inspect one sample at a time in a chart and jump to that point in Review. Chart the prompt
+  size of each response, or only the samples of one row.
+- Move between views from any node: the inspector opens its rows in Trace, Traffic or Usage
+  and **Back** returns to where you started. Samples, tools, jobs and silent streams link to
+  the session or run they belong to.
+- See what a delegated run cost in its inspector, and which finished runs have no receipt.
+- Break a delegated run into attempts: model, outcome, cause, tokens and USD of each engine call,
+  including council members and runs nobody collected. Attempts explain a total and are never
+  added to it. This needs a pi-persona release after 3.2.1, which reports `agent.attempt`.
+- Follow subagents as a tree in **Trace → Agents**.
+- Include usage from Pi's own compactions and branch summaries.
+- Show a call that never reported a result as **no outcome** when its session closes, instead
+  of failed. Two calls that reuse an ID are no longer merged.
+- Compare tools in Trace by known outcomes, mean and longest duration, per owner and per run.
+- Show the producer version, close reason and last reported state of a session. Color high
+  context on the map as in alerts. Find peers by name and page long stream lists.
+- Follow an alert to its evidence and return to the same tab, filters and item. Step through
+  recorded signals on the timeline.
+- Open **Telemetry health** from the connection label to tell a lost browser link from silent
+  streams, sequence gaps or a full event window.
+- Start replay while telemetry keeps arriving. Do not report a sequence gap when older events
+  have only left the window.
+
 ## [0.4.4](https://github.com/AeonDave/pi-persona-flow/compare/v0.4.3...v0.4.4) - 2026-12-31
 
 - Install the dashboard with `pi install npm:@aeondave/pi-persona-flow`. The npm package

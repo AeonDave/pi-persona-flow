@@ -405,6 +405,22 @@ try {
 		const settled = delegateToolResult?.details?.settledRuns;
 		assert.equal(settled?.length, 1, "The supervisor did not collect exactly one worker");
 		assert.equal(settled[0].agent, "flow-worker");
+		// A script reaches its worker through a nested call, which changes the receipt Pi hands to Flow.
+		faux.setResponses([
+			fauxModule.fauxAssistantMessage(fauxModule.fauxToolCall("flow", {
+				name: "qualification",
+				script: "const r = await tools.delegate({ agent: 'flow-worker', name: 'Script-worker', task: 'Return one short observation.', tools: [] }); return { ok: r.ok };",
+			}, { id: "flow-host-qualification-script" }), { stopReason: "toolUse" }),
+			fauxModule.fauxAssistantMessage("The scripted worker returned its observation."),
+			fauxModule.fauxAssistantMessage("The script completed."),
+		]);
+		await producerOne.session.prompt("Run the same observation from a script.");
+		await producerOne.session.agent.waitForIdle();
+		const flowToolResult = producerOne.sessionManager.getBranch()
+			.map((entry) => entry.type === "message" ? entry.message : undefined)
+			.find((message) => message?.role === "toolResult" && message.toolName === "flow");
+		assert.equal(flowToolResult?.isError, false, `The actual flow tool failed: ${JSON.stringify(flowToolResult?.content)}`);
+		assert.ok(flowToolResult.nestedCalls && flowToolResult.usage, "The flow result has no nested call record or usage");
 		assert.equal(networkRequests, 0, "An external network request escaped the offline host harness");
 		const workspaceCatalogUrl = new URL(dashboardUrl);
 		workspaceCatalogUrl.pathname = "/api/workspaces";
@@ -430,10 +446,26 @@ try {
 			event.producerId === "pi-persona-flow" && producerSessionIds.includes(event.payload.piSessionId));
 		const usage = observations(await waitForSnapshot(dashboardUrl, value =>
 			observations(value).some(event => event.payload.piSessionId === secondSessionId && event.payload.source === "assistant") &&
-			observations(value).some(event => event.payload.piSessionId === firstSessionId && event.payload.source === "toolResult"),
-		"real assistant usage and delegated tool-result usage"));
+			observations(value).some(event => event.payload.piSessionId === firstSessionId && event.payload.receipt?.via === "flow"),
+		"real assistant usage, delegated tool-result usage and a script receipt"));
 		assert.ok(usage.every(({ payload }) => Number.isSafeInteger(payload.output) && payload.output >= 0));
 		assert.ok(usage.some(({ payload }) => payload.source === "toolResult" && payload.output > 0));
+		// The wire must carry what the real host and producer reported, not only what our fixtures assume.
+		const answered = usage.filter(({ payload }) => payload.source === "assistant");
+		assert.ok(answered.every(({ payload }) => payload.route?.provider === providerId && payload.route.model === modelId && payload.route.basis === "request"),
+			"An assistant response lost its provider/model");
+		const receipts = usage.flatMap(({ payload }) => payload.receipt ? [payload] : []);
+		assert.deepEqual(receipts.map(({ receipt }) => [receipt.kind, receipt.via]), [["run", "delegate"], ["aggregate", "flow"]],
+			"Persona results lost their receipts, or a nested call was billed twice");
+		assert.ok(snapshot.state.agents[`pi-persona::${firstSessionId}::async%3A${receipts[0].receipt.runId}`],
+			"The run receipt does not name the worker that Persona projects");
+		// The real producer's per-call events must explain that receipt exactly, and add nothing to usage.
+		const attempts = snapshot.state.agents[`pi-persona::${firstSessionId}::async%3A${receipts[0].receipt.runId}`].attempts ?? [];
+		assert.deepEqual(attempts.map(({ attempt, status }) => [attempt, status]), [[1, "done"]], "Persona did not report the worker's engine call");
+		assert.ok(attempts[0].input + attempts[0].output > 0, "The reported engine call carries no usage");
+		for (const counter of ["input", "output", "cacheRead", "cacheWrite"]) {
+			assert.equal(attempts[0][counter], receipts[0][counter], `The engine call and the run receipt disagree on ${counter}`);
+		}
 		assert.ok(!JSON.stringify(usage).includes("qualification observation"), "Flow leaked message text into usage");
 		const actualInstances = expectedInstances(snapshot);
 		assert.equal(actualInstances.length, 2, "Flow did not preserve both current pi-persona session identities");
@@ -561,6 +593,8 @@ try {
 				actualPiPersonaProducer: true,
 				producerSessionStreams: producerSessionIds.length,
 				delegatedWorkerIdentity: workerFound,
+				responseModelAndRunReceipt: Boolean(personaEntry),
+				attemptExplainsReceipt: Boolean(personaEntry),
 				assistantAndToolResultUsage: true,
 				timerReceipt: true,
 				workspaceId: workspaceHash(workspace),

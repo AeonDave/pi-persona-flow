@@ -33,7 +33,7 @@ async (page) => {
   if (await search.inputValue()) throw new Error("Esc did not reset search");
   const attention = page.getByRole("button", { name: /Needs attention/ });
   await attention.click();
-  const alerts = page.getByRole("complementary", { name: "Attention center" });
+  const alerts = page.getByRole("complementary", { name: "Needs attention" });
   const targets = await page.locator(".node-agent strong").allTextContents();
   if (targets.sort().join(",") !== "Dewglass,Worker 10,critic-loop") throw new Error("attention lost a failed council or kept unrelated branches");
   await page.screenshot({ path: "test-results/flow-attention.png" });
@@ -52,10 +52,15 @@ async (page) => {
   await page.getByRole("button", { name: "Map", exact: true }).click();
   await attention.click();
   await attention.click();
-  await page.getByRole("combobox", { name: "Instance" }).selectOption("pi-persona::alpha");
+  await page.getByRole("combobox", { name: "Stream" }).selectOption("pi-persona::alpha");
   if (await page.locator(".node-instance").count() !== 1 || await page.locator(".node-agent").count() !== 1) throw new Error("stream filter not scoped");
   await page.getByRole("button", { name: "Reset", exact: true }).click();
   await worker.click();
+  // From a node to its own rows and back, without touching the reader's filters.
+  await inspector.getByRole("group", { name: "Open this node in" }).getByRole("button", { name: "Traffic" }).click();
+  if (await page.locator(".route").count() !== 1) throw new Error("node link should show only this worker's traffic");
+  await page.getByRole("button", { name: "Back to Map" }).click();
+  if (!(await inspector.getByRole("heading", { name: "Dewglass", exact: true }).isVisible())) throw new Error("return lost the selected node");
   const text = await page.locator("body").innerText();
   if (/CANARY|cat \/etc\/shadow/.test(text)) throw new Error("unsafe payload reached DOM");
   await page.getByRole("button", { name: "REVIEW", exact: true }).click();

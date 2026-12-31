@@ -1,0 +1,18 @@
+.telemetry-health {
+  position: fixed; inset: calc(var(--header) - 4px) 16px auto auto; margin: 0;
+  width: min(372px, calc(100vw - 32px)); max-height: calc(100dvh - var(--header) - 12px);
+  overflow: auto; overflow-wrap: anywhere; overscroll-behavior: contain;
+  color: var(--text); background: var(--panel); border: 1px solid var(--edge);
+  padding: 14px 18px 18px; border-radius: 12px; box-shadow: 0 12px 40px #0007;
+}
+.health-heading { display: flex; justify-content: space-between; align-items: center; }
+.health-heading h2 { font-size: 16px; font-weight: 600; }
+.health-heading .icon-button { margin-right: -6px; }
+.telemetry-health dt { color: var(--muted); font-size: 12px; margin-top: 12px; }
+.telemetry-health dd { font-weight: 500; margin-top: 2px; }
+.telemetry-health p { margin-top: 12px; color: var(--muted); font-size: 13px; }
+.stream-links { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 7px; font-size: 12px; font-weight: 400; }
+.telemetry-health .health-warning { color: var(--amber); }
+.topbar .link-state { min-height: 34px; gap: 7px; }
+.link-state svg { color: var(--muted); margin-left: -4px; }
+@media (max-width: 420px) { .topbar .link-state { gap: 5px; letter-spacing: 0; } }

@@ -1,6 +1,7 @@
 import type {
   AgentDescriptor,
   AgentStatus,
+  AttemptDescriptor,
   ReviewSummary,
   InstanceDescriptor,
   InstanceStatus,
@@ -34,7 +35,15 @@ export interface InstanceView extends InstanceDescriptor {
   reportedStatus?: string;
 }
 
+export type AttemptView = Omit<AttemptDescriptor, "agentId">;
+/** Per node. Producers retry a few times at most; the ordinals of what remains show any loss. */
+export const MAX_ATTEMPTS = 16;
+
 export interface AgentView extends AgentDescriptor {
+  /** Finished engine calls of this node, oldest first. A breakdown of its spend, not extra spend. */
+  attempts?: AttemptView[];
+  /** Attempts of pruned descendants. They are gone, so this node's breakdown is known to be partial. */
+  attemptsDropped?: number;
   alertSince?: Signal;
   review?: ReviewSummary & { seq: number };
   key: string;
@@ -209,8 +218,10 @@ function terminal(status: AgentStatus): boolean {
   return status === "done" || status === "failed" || status === "stopped" || status === "removed";
 }
 
-function terminalTool(status: ToolView["status"]): boolean {
-  return status === "done" || status === "failed";
+/** Ask the view, not its status word: a producer may spell an in-flight call any way it likes, the
+ *  derived "no outcome" included, while `endedAt` is only ever stamped by this reducer. */
+export function terminalTool(tool: Pick<ToolView, "status" | "endedAt">): boolean {
+  return tool.endedAt !== undefined || tool.status === "done" || tool.status === "failed";
 }
 
 function messageEndpointKey(channel: MessageDescriptor["channel"], producerId: string, sessionId: string, endpoint: string): string {
@@ -333,7 +344,7 @@ function pruneStreams(state: GraphState): GraphState {
 
   const busy = new Set<string>();
   for (const agent of Object.values(state.agents)) if (!terminal(agent.status)) busy.add(streamKey(agent.producerId, agent.sessionId));
-  for (const tool of Object.values(state.tools)) if (!terminalTool(tool.status)) busy.add(streamKey(tool.producerId, tool.sessionId));
+  for (const tool of Object.values(state.tools)) if (!terminalTool(tool)) busy.add(streamKey(tool.producerId, tool.sessionId));
 
   const kept = new Set<string>();
   const evictable: string[] = [];
@@ -399,7 +410,7 @@ function boundTools(tools: Record<string, ToolView>): Record<string, ToolView> {
   const entries = Object.entries(tools);
   // Terminality is a denylist, like every other liveness test here: the contract lets a producer name
   // an in-flight call with its own word, and live work must never be classified as history.
-  const ended = entries.filter(([, tool]) => terminalTool(tool.status));
+  const ended = entries.filter(([, tool]) => terminalTool(tool));
   if (ended.length <= MAX_TOOLS && entries.length <= MAX_TOOLS * ENTITY_CEILING) return tools;
   const dropped = new Set<string>();
   if (ended.length > MAX_TOOLS) for (const [key] of newestFirst(ended).slice(retain(MAX_TOOLS))) dropped.add(key);
@@ -460,6 +471,15 @@ function boundAgents(agents: Record<string, AgentView>): Record<string, AgentVie
   if (kept.size > MAX_AGENTS * ENTITY_CEILING) evictOldest(kept, agents, retain(MAX_AGENTS * ENTITY_CEILING));
   const next: Record<string, AgentView> = {};
   for (const [key, agent] of entries) if (kept.has(key)) next[key] = agent;
+  for (const [key, agent] of entries) {
+    const lost = (agent.attempts?.length ?? 0) + (agent.attemptsDropped ?? 0);
+    if (!lost || kept.has(key)) continue;
+    // Bounded by the map size: a parent cycle among dropped agents must not loop.
+    let parentKey = agent.parentKey;
+    for (let steps = entries.length; parentKey !== undefined && !kept.has(parentKey) && steps > 0; steps--) parentKey = agents[parentKey]?.parentKey;
+    const heir = parentKey === undefined ? undefined : next[parentKey];
+    if (heir) next[heir.key] = { ...heir, attemptsDropped: (heir.attemptsDropped ?? 0) + lost };
+  }
   return reroot(next);
 }
 
@@ -482,7 +502,7 @@ export function reduceTelemetry(state: GraphState, event: TelemetryEvent): Graph
   // Agent/tool telemetry is proof of life too. Producers need not emit instance.* at all, so keep the
   // stream card and its liveness clock alongside the work it reports. A later work frame also retracts
   // this consumer's stale guess without changing the agent/tool's own status.
-  const reportsWork = event.type === "agent.added" || event.type === "agent.updated" || event.type === "agent.removed" || event.type === "agent.cleared" || event.type === "tool.started" || event.type === "tool.finished";
+  const reportsWork = event.type === "agent.added" || event.type === "agent.updated" || event.type === "agent.attempt" || event.type === "agent.removed" || event.type === "agent.cleared" || event.type === "tool.started" || event.type === "tool.finished";
   if (reportsWork) {
     const current = previous.instances[sequenceKey];
     if (!current) {
@@ -559,7 +579,9 @@ export function reduceTelemetry(state: GraphState, event: TelemetryEvent): Graph
       };
       const tools = { ...previous.tools };
       for (const [key, tool] of Object.entries(tools)) {
-        if (tool.producerId === producerId && tool.sessionId === event.sessionId && tool.status === "running") tools[key] = { ...tool, status: "failed", endedAt: event.ts };
+        // A closed session is not evidence that its open calls failed. `endedAt` is when the stream
+        // closed on the call, never a measured duration; a result reported later still replaces this.
+        if (tool.producerId === producerId && tool.sessionId === event.sessionId && !terminalTool(tool)) tools[key] = { ...tool, status: "no outcome", endedAt: event.ts };
       }
       next.tools = tools;
       const agents = { ...previous.agents };
@@ -572,10 +594,13 @@ export function reduceTelemetry(state: GraphState, event: TelemetryEvent): Graph
     case "agent.added": {
       const payload = event.payload;
       const key = entityKey(producerId, event.sessionId, payload.id);
+      // A new run is never announced already ended. This one only reports how a removed node finished.
+      const attempts = terminal(payload.status) ? previous.agents[key]?.attempts : undefined;
       next.agents = {
         ...previous.agents,
         [key]: {
           ...payload,
+          ...(attempts ? { attempts } : {}),
           key,
           producerId,
           sessionId: event.sessionId,
@@ -609,6 +634,18 @@ export function reduceTelemetry(state: GraphState, event: TelemetryEvent): Graph
           ...(patch.status === undefined ? {} : terminal(patch.status) ? { endedAt: event.ts } : { endedAt: undefined }),
         },
       };
+      break;
+    }
+    case "agent.attempt": {
+      const { agentId, ...attempt } = event.payload;
+      // An older service keeps this event's envelope with an empty payload; its log can still be replayed.
+      if (typeof agentId !== "string") break;
+      const key = entityKey(producerId, event.sessionId, agentId);
+      const current = previous.agents[key];
+      if (!current) break;
+      // The outcome of one call says nothing about the node: a failed route is often retried, and a
+      // stopped worker can report its last call after its removal.
+      next.agents = { ...previous.agents, [key]: { ...current, attempts: [...(current.attempts ?? []), attempt].slice(-MAX_ATTEMPTS) } };
       break;
     }
     case "agent.removed": {
@@ -659,18 +696,15 @@ export function reduceTelemetry(state: GraphState, event: TelemetryEvent): Graph
       const payload = event.payload;
       const key = entityKey(producerId, event.sessionId, payload.callId);
       const current = previous.tools[key];
+      const sameCall = current?.agentId === payload.agentId && current.name === payload.name;
+      // A conflicting finish is an observation in its own right. Never carry a
+      // different owner's key, timestamp or a previous result's duration across.
       next.tools = {
         ...previous.tools,
         [key]: {
-          ...(current ?? {
-            ...payload,
-            key,
-            producerId,
-            sessionId: event.sessionId,
-            agentKey: entityKey(producerId, event.sessionId, payload.agentId),
-            startedAt: event.ts,
-          }),
-          ...payload,
+          ...payload, key, producerId, sessionId: event.sessionId,
+          agentKey: entityKey(producerId, event.sessionId, payload.agentId),
+          startedAt: sameCall ? current.startedAt : event.ts,
           endedAt: event.ts,
         },
       };

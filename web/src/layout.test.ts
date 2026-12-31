@@ -63,7 +63,7 @@ describe("control-room layout", () => {
     Object.defineProperty(globalThis, "devicePixelRatio", { configurable: true, value: 1 });
     try {
       const markup = renderToStaticMarkup(createElement(App));
-      expect(markup).toMatch(/<select\b[^>]*\baria-label="Instance"/);
+      expect(markup).toMatch(/<select\b[^>]*\baria-label="Stream"/);
       expect(markup).toMatch(/<select\b[^>]*\baria-label="Persona"/);
     } finally {
       if (previousDevicePixelRatio) Object.defineProperty(globalThis, "devicePixelRatio", previousDevicePixelRatio);
@@ -162,9 +162,9 @@ describe("control-room layout", () => {
   });
 
   it("shows an Exocom shelf label only when the instance advertises it enabled", () => {
-    expect(instanceCanvasCaption({ exocomEnabled: true })).toBe("PI INSTANCE / EXOCOM");
-    expect(instanceCanvasCaption({ exocomEnabled: false })).toBe("PI INSTANCE");
-    expect(instanceCanvasCaption(undefined)).toBe("PI INSTANCE");
+    expect(instanceCanvasCaption({ exocomEnabled: true })).toBe("STREAM / EXOCOM");
+    expect(instanceCanvasCaption({ exocomEnabled: false })).toBe("STREAM");
+    expect(instanceCanvasCaption(undefined)).toBe("STREAM");
   });
 
   it("disambiguates duplicate workspace labels and shows active-session counts", () => {
@@ -176,7 +176,7 @@ describe("control-room layout", () => {
   });
 
   it("labels and colors the dashboard connection from its actual state", () => {
-    expect(connectionPresentation("live")).toEqual({ label: "LIVE", className: "connection-live", dotClassName: "status-live" });
+    expect(connectionPresentation("live")).toEqual({ label: "CONNECTED", className: "connection-live", dotClassName: "status-live" });
     expect(connectionPresentation("connecting")).toEqual({ label: "CONNECTING", className: "connection-connecting", dotClassName: "status-connecting" });
     expect(connectionPresentation("offline")).toEqual({ label: "OFFLINE", className: "connection-offline", dotClassName: "status-offline" });
   });

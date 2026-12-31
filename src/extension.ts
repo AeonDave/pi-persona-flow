@@ -367,15 +367,23 @@ export function createExtension(pi: ExtensionAPI, options: FlowExtensionOptions 
     const previous = active; active = undefined;
     await detach(previous);
   });
-  pi.on("message_end", ({ message }, ctx) => {
+  function observe(ctx: ExtensionContext, run: (observer: Attachment["observeMessage"], emit: (event: TelemetryEvent) => void) => void): void {
     const a = active;
     if (!a || a.closed || disabled() || ctx.sessionManager.getSessionId() !== a.piSessionId || workspaceHash(ctx.cwd) !== a.workspaceId) return;
-    try { a.observeMessage(message, event => enqueue(a, event)); }
+    try { run(a.observeMessage, event => enqueue(a, event)); }
     catch {
       // Results can be supplied by arbitrary extensions. Do not copy their exceptions.
       warn(a, "observation", "a message observation was unavailable; some activity may be missing.");
     }
-  });
+  }
+  pi.on("message_end", ({ message }, ctx) => observe(ctx, (observer, emit) => observer(message, emit)));
+  // Extension-made summaries are skipped. Only the entry is handed over; its text is not needed for usage.
+  pi.on("session_compact", (event, ctx) => observe(ctx, (observer, emit) => {
+    if (event.fromExtension !== true) observer.summary("compaction", event.compactionEntry, emit);
+  }));
+  pi.on("session_tree", (event, ctx) => observe(ctx, (observer, emit) => {
+    if (event.fromExtension !== true && event.summaryEntry) observer.summary("branchSummary", event.summaryEntry, emit);
+  }));
   pi.registerCommand("dashboard", {
     description: "Open the shared workspace telemetry dashboard",
     handler: async (args, ctx) => {

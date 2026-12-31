@@ -3,7 +3,7 @@ import { act, createElement, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import type { TelemetryEvent } from "../../shared/protocol";
-import { createGraphState, reduceTelemetry, type GraphState } from "../../src/reducer";
+import { createGraphState, MAX_EVENTS, reduceTelemetry, type GraphState } from "../../src/reducer";
 import { attentionGraph, attentionItems, filterGraph, livePresence, TIMELINE_WINDOW, useTimelineView, type Filters, type TimelineView } from "./state";
 
 /** The fold is the cost this view is measured by, so the test counts it rather than timing it. */
@@ -71,8 +71,48 @@ describe("review mode", () => {
     const review = timeline.show(graph, TIMELINE_WINDOW - 1);
     expect(review.graph.agents[KEY + "::first"]).toBeUndefined();
     expect(review.incomplete).toBe(true);
+    expect(review.atLimit).toBe(true);
+    expect(review.hasKnownGaps).toBe(false); // Contiguous stream, older entries fell out of the window.
     expect(timeline.show(graph, undefined).incomplete).toBe(false);
+    graph = reduceTelemetry(graph, event(5004, "instance.updated", { status: "active" }));
+    expect(timeline.show(graph, TIMELINE_WINDOW - 2).hasKnownGaps).toBe(false);
+    expect(timeline.show(graph, TIMELINE_WINDOW - 1).hasKnownGaps).toBe(true);
     timeline.unmount();
+  });
+
+  it("freezes the displayed event window when a manual jump races an incoming delta", () => {
+    const timeline = mountTimeline();
+    try {
+      let graph = reduceTelemetry(createGraphState(), started);
+      for (let seq = 2; seq <= TIMELINE_WINDOW; seq++) graph = reduceTelemetry(graph, event(seq, "instance.updated", {}));
+      const displayed = timeline.show(graph, undefined);
+      displayed.freeze();
+      const changed = reduceTelemetry(graph, event(TIMELINE_WINDOW + 1, "instance.updated", {}));
+      const review = timeline.show(changed, 0);
+      expect(review.events[0]?.id).toBe(started.id);
+      expect(review.graph.events).toEqual([started]);
+      expect(timeline.show(changed, undefined).events[0]?.seq).toBe(2);
+    } finally { timeline.unmount(); }
+  });
+
+  it("reports capacity from the frozen log and known gaps only at the cursor", () => {
+    const timeline = mountTimeline();
+    try {
+      let graph = reduceTelemetry(createGraphState(), started);
+      for (let seq = 2; seq < MAX_EVENTS; seq++) graph = reduceTelemetry(graph, event(seq, "instance.updated", {}));
+      const end = TIMELINE_WINDOW - 1;
+      expect(timeline.show(graph, end)).toMatchObject({ atLimit: false, hasKnownGaps: false, incomplete: false });
+
+      // A new event crosses capacity and skips a sequence, but neither change reaches the frozen view.
+      graph = reduceTelemetry(graph, event(MAX_EVENTS + 1, "instance.updated", {}));
+      expect(timeline.show(graph, end)).toMatchObject({ atLimit: false, hasKnownGaps: false, incomplete: false });
+      expect(timeline.show(graph, undefined)).toMatchObject({ atLimit: true, hasKnownGaps: true, incomplete: false });
+
+      const beforeGap = timeline.show(graph, 0);
+      expect(beforeGap.graph.events.length).toBeLessThan(MAX_EVENTS);
+      expect(beforeGap).toMatchObject({ atLimit: true, hasKnownGaps: false, incomplete: true });
+      expect(timeline.show(graph, end)).toMatchObject({ atLimit: true, hasKnownGaps: true, incomplete: true });
+    } finally { timeline.unmount(); }
   });
 
   it("holds the reviewed graph still while deltas keep arriving", () => {

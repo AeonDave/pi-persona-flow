@@ -67,6 +67,19 @@ test("isolated failures are history; repeated failures are grouped by stream, ow
   assert.ok(f.items().some(i => i.toolKeys?.length === 3));
 });
 
+test("closing a stream with one error and an unfinished call does not invent a repeated failure", () => {
+  const f = fixture();
+  const tool = { name: "read", agentId: worker.id };
+  f.put("agent.added", { ...worker, status: "running" });
+  f.put("tool.finished", { ...tool, callId: "first", status: "failed" });
+  f.put("tool.started", { ...tool, callId: "second", status: "running" });
+  const closed = f.put("instance.stopped", { reason: "closed" });
+  assert.equal(closed.tools["pi-persona::same::second"]?.status, "no outcome");
+  assert.deepEqual(f.items().filter(item => item.kind === "tools").map(item => item.toolKeys),
+    [["pi-persona::same::first"]]);
+  assert.equal(f.active().length, 0);
+});
+
 test("reusing a worker key never joins two runs into a single active alert", () => {
   const f = fixture();
   for (const id of ["one", "two"]) {

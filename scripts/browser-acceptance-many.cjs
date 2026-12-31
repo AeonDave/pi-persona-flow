@@ -5,7 +5,7 @@ async (page) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.reload();
   await page.getByRole("button", { name: /^agent Worker 10, waiting/ }).waitFor({ state: "attached" });
-  const options = await page.getByRole("combobox", { name: "Instance", exact: true }).locator("option").allTextContents();
+  const options = await page.getByRole("combobox", { name: "Stream", exact: true }).locator("option").allTextContents();
   const alphaOptions = options.filter((label) => label.startsWith("Alpha"));
   if (alphaOptions.length !== 2 || new Set(alphaOptions).size !== 2) throw new Error("duplicate supervisor aliases are indistinguishable");
   const viewport = page.locator(".graph-viewport");

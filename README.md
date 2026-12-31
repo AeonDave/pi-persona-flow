@@ -3,8 +3,13 @@
 </h1>
 
 <p align="center">
-  A read-only local dashboard for Pi instances, workers, tools and message traffic.
+  A read-only local dashboard for <a href="https://github.com/AeonDave/pi-persona">pi-persona</a>:
+  sessions, workers, tools, messages, tokens and costs.
 </p>
+
+> **Requires [pi-persona](https://github.com/AeonDave/pi-persona).** Install it first: it reports the
+> sessions, workers, tools and messages that Flow draws. Without it the dashboard opens, but Map,
+> Trace and Traffic stay empty and you see only session counts and token usage.
 
 **This plugin is a viewer, not the `flow` tool.** The subagent workflow runs in
 `pi-persona` with or without this viewer. Replay only redraws recorded events.
@@ -13,9 +18,13 @@
 See what reporting Pi sessions are doing, live or in replay. Flow reads lifecycle telemetry
 and draws the topology; it does not infer progress from an agent's prose.
 
-[pi-persona](https://github.com/AeonDave/pi-persona) is the current rich producer. Flow also
-works with any plugin emitting the vendor-neutral `pi:telemetry` v2 contract. It has no hard
-dependency on pi-persona or [pi-persona-mind](https://github.com/AeonDave/pi-persona-mind).
+Use it to answer five questions: what Pi is doing, where the tokens go, how much is reported and
+for what, what is failing, and which data is missing.
+
+pi-persona works without Flow. [pi-persona-mind](https://github.com/AeonDave/pi-persona-mind) and
+[pi-theme-1337](https://github.com/AeonDave/pi-theme-1337) are optional. Another plugin can also
+appear in Flow if it emits the open
+[`pi:telemetry` v2 contract](https://github.com/AeonDave/pi-persona/blob/main/docs/TELEMETRY.md).
 
 When a producer reports a critic review, select its instance to see up to five recent
 reviews in the inspector. Select a review to see the execution status, the critic's verdict
@@ -24,21 +33,20 @@ approve, retry or steer a run. It receives no drafts, findings or result links.
 
 ## Install
 
-Flow requires **Pi 1.0.0+** and **Node.js 22.19.0+** on Windows, Linux or macOS.
-Current pi-persona releases require **Pi 1.12.0+** and **Node.js 26+**. Without pi-persona or
-another compatible plugin, the dashboard shows only session counts and token usage.
+You need **Pi 1.12.0+** and **Node.js 26+**, as current pi-persona releases do, on Windows, Linux
+or macOS. Flow's own code runs from Pi 1.0.0 and Node.js 22.19.0.
 
-Install the dashboard from [npm](https://www.npmjs.com/package/@aeondave/pi-persona-flow):
+1. Install [pi-persona](https://github.com/AeonDave/pi-persona), if you do not have it yet:
 
-```bash
-pi install npm:@aeondave/pi-persona-flow
-```
+   ```bash
+   pi install npm:@aeondave/pi-persona
+   ```
 
-Optional: install [pi-persona](https://github.com/AeonDave/pi-persona) for worker, tool and message telemetry:
+2. Install the dashboard from [npm](https://www.npmjs.com/package/@aeondave/pi-persona-flow):
 
-```bash
-pi install npm:@aeondave/pi-persona
-```
+   ```bash
+   pi install npm:@aeondave/pi-persona-flow
+   ```
 
 | Dashboard source | Install |
 |---|---|
@@ -72,13 +80,7 @@ A running dashboard keeps the old version. Close every Pi session and dashboard 
 then start Pi again.
 
 To stop Flow from connecting by default, turn off **Attach Flow by default** in
-`/persona-settings`. Without pi-persona, create `~/.pi/agent/persona/settings.json`:
-
-```json
-{ "version": 1, "preferences": { "flowEnabled": false } }
-```
-
-Then restart Pi or run `/reload`.
+`/persona-settings`, then restart Pi or run `/reload`.
 
 To uninstall:
 
@@ -127,7 +129,7 @@ works only in a browser that has already opened the full link.
 | `flowPort` | `7874` | `PI_PERSONA_FLOW_PORT` | Preferred port; `0` lets the system choose. If it is taken or the system refuses it, Flow uses a free port. |
 | `flowIdleMs` | `60000` | `PI_PERSONA_FLOW_IDLE_MS` | How long the service stays up after the last session and dashboard tab close (50–60000 ms). |
 
-With pi-persona, change these in `/persona-settings`. They are stored under `preferences` in
+Change these in `/persona-settings`. They are stored under `preferences` in
 `~/.pi/agent/persona/settings.json`, which Flow only reads. Environment variables take precedence.
 Restart Pi or run `/reload` after a change. Port and idle changes then apply the next time the
 service starts.
@@ -166,10 +168,15 @@ Pi's default.
    per workspace. Opening from a particular session does not filter to that session.
    **Streams** counts reporting streams in the selected graph, including other producers.
    Filtering the graph or entering replay does not change the live attachment count.
-2. **Scope** narrows the graph by instance, persona or message channel. Use the search field
-   to find a session, worker or tool by name or ID, or a worker by model. Enter opens the
+   Select the connection label in the header to open **Telemetry health**. It separates
+   the browser connection and live Pi counts from the selected workspace's unfiltered
+   streams and event window. In Review, stream counts reflect the cursor, not the live map.
+   A silent stream is not a failed worker. Silent streams and streams with sequence gaps
+   are listed by name; select one to inspect it.
+2. **Scope** narrows the graph by stream, persona or message channel. Use the search field
+   to find a session, worker, tool or peer by name or ID, or a worker by model. Enter opens the
    first match; Escape clears the query. On a phone, use the left panel button.
-3. **Needs attention** opens the alert center and isolates affected branches on the map.
+3. **Needs attention** opens the signal panel and isolates affected branches on the map.
    The first number is unacknowledged in this scope. A **+N** means other workspaces
    have live signals. Select a workspace in the panel to inspect its own alerts.
 4. **Review** freezes the latest 120 positions. Step with the arrows or scrub the slider.
@@ -178,6 +185,32 @@ Pi's default.
    not the newest event. A partial-replay notice warns about missing sequences or a full
    5,000-event history window: an older node may no longer be reconstructible.
    Returning to **Live** stops playback and catches up. Escape closes an open panel.
+5. On the workspace timeline, **Previous signal** and **Next signal** jump to recorded
+   failure, waiting and context-pressure markers. From Live, Previous starts at the most
+   recent signal. The markers use the same frozen window as the slider, not the graph
+   filters. They mark observations, not active alerts: a one-off error can have a marker
+   without opening an incident. Consecutive reports of the same state are marked once
+   per entity. Manual jumps pause playback.
+
+## Following a node
+
+Every view opens the same inspector, and the inspector leads back to every view. Select a
+session, worker, call or peer anywhere, then use **Trace**, **Traffic** or **Usage** at the
+top of the inspector to see only its rows there. A link appears only when that view holds
+something for the node. **Back to …** returns to the view, selection and panel you started
+from, even after several steps. These visits never change your Scope filters. In Review a visit
+stays on its node, also before the node existed: the view is then empty, not widened.
+Opening a stream from **Telemetry health** clears only the stream or persona filter that hides it.
+
+- **Top tools** in the overview opens that tool in **Trace → Tools**, next to the others.
+- A sample in the Usage chart links to its session and, when a receipt names it, to its run.
+  A Usage row can show only its own samples in the chart.
+- Message endpoints, observers and peers link to the session or worker they name exactly.
+- A finished run shows what it cost when a result names it, and **Usage** opens its samples.
+  Without a receipt the inspector says so instead of showing zero. **Attempts** lists every
+  engine call behind the run, with model, outcome, cause, tokens and USD.
+- When a producer stops reporting, the inspector keeps its last recorded state and says that
+  silence is not a failure.
 
 ## Reading alerts
 
@@ -189,6 +222,9 @@ Pi's default.
   **Usage** selects the reporting session. **Locate** returns to the map and centers the
   node or the call's owner. **Inspect** shows retained details. Reply or intervene in Pi,
   not in this viewer.
+- After following a signal to Trace, Traffic or Usage, **Back to signals** restores the
+  previous view, filters and signal tab. If the item is still there, it regains focus.
+  Changing filters, workspace or replay position leaves this temporary investigation.
 - The check mark moves an active item to **Acknowledged**. Restore it with the undo arrow.
   This is a local reading list (up to 2,048 marks in this tab, cleared on reload); it
   does not resolve work, change another viewer or send data to Pi. A new episode
@@ -214,28 +250,96 @@ Pi's default.
 - **Trace** includes completed agents and calls. Rows are ordered by the last recorded
   update. A bar joins the start and latest observation along the workspace event index,
   **not** a shared clock. A single mark may mean the start is missing. Select a row for
-  its exact owner and tool history. **Background** separates `monitor`, `timer` and
+  its exact owner and tool history. If a stream explicitly stops before a call reports
+  its outcome, the call has **no reported result**, not a failure. Losing a heartbeat
+  alone does not close the call. **Background** separates `monitor`, `timer` and
   `script` calls from other tools. While connected, Flow also shows what these pi-persona
   tools report: a timer's planned fire time, a process deadline, or the sampled outcome
   when a result was looked up. A deadline isn't completion. An exit isn't necessarily
   success. Missing receipts, cancellations without an ID, and actual timer wakes are
   not reconstructed. Flow never polls a job or reads its log.
+  **Trace → Agents** shows each worker with its subagents and own calls. Only a parent the
+  producer reports creates a branch; a worker with an unknown parent stays at the top.
+  In **Trace → Tools**, **Compare tools** lists calls, failures, mean and longest duration per
+  tool. Select a row to see only its calls. Flow names the least reliable tool from five known
+  outcomes, and the slowest from three measured calls; ties are not ranked.
+  Filter by owner to compare failures with **known outcomes**.
+  Two failures, three successes and one still-open call give **2 / 5**, not 2 / 6.
+  The mean uses only reported durations; the count beside it tells you how many.
+  Expand a group to inspect the individual calls. Flow groups the same tool within a
+  worker run only when the retained events establish that relationship. Calls with
+  uncertain ownership or missing starts stay separate. If a call ID is reused after
+  a result, the earlier outcome appears inline rather than opening the new call's inspector.
 - **Traffic** shows Intercom and Exocom observations, reporting stream, raw endpoint IDs,
   wire and reply metadata. Search a wire ID to find observations referring to it.
   A match is not proof of delivery. The sender and receiver retain separate histories.
-- **Usage** breaks down observed input, output, cache reads and writes by source and Pi
-  session. The inspector shows the same counters for a selected Persona session.
-  Prices are reported USD, not estimated from model names; missing prices are distinct
-  from reported zero. A partial amount includes only priced samples. The two tables
-  are different groupings of the same observations; do not sum them.
+- **Usage** starts **By session**. Sort by tokens to find the largest volume, **Reported USD**
+  to compare known amounts, or **Missing amounts** to see where the comparison is uncertain.
+  Expand a row for its breakdown. **By model**, **By source**, **By price origin** and
+  **By delegated run** regroup the same observations; switching never adds consumption. When the session
+  with the most tokens differs from the one with the largest reported amount, Flow
+  highlights the difference if the comparison is clear.
+
+### Reading Usage
+
+- **Chart:** choose tokens, prompt size, cache reads or reported USD. **Prompt size** is
+  everything sent for one response, cached or not: it grows as the context fills and drops
+  after a compaction. Tool results and summaries can add up several requests, so they have none.
+  Each bar is one sample in recorded order, not a time interval. The scale shows the maximum on the displayed
+  page (up to 24 samples). A dashed outline means no amount; a flat line means zero.
+  Select a bar, or use the arrow keys and Enter, to see the session, source, time,
+  four counters and reported amount. Escape closes the detail. On narrow screens
+  use **Inspect a sample** when the bars are close together.
+- **Review sample** jumps to that exact observation, even if unrelated events
+  came between samples. If it is outside the slider window, its details remain
+  available until it leaves the retained log, but there is no jump. The chart and
+  summary follow the same filters and stop at the replay cursor. An exact Pi session
+  can still match a sample recorded before its Persona stream appeared. A persona filter
+  requires evidence at the cursor; clear it to see samples without that evidence.
+- **Observed** in the header is the time between the first and last sample in scope. Nothing
+  before it was measured.
+- **Input from cache** and **Average per 1M tokens** compare rows. The first is the cached
+  share of what was sent, not a request hit rate or a saving. The second uses only samples
+  with an amount and mixes token types with different prices. It is no model ranking.
+- **Observed tokens** add uncached input, output, cache reads and cache writes across calls.
+  A large cache read can make one session process more tokens while another reports a higher
+  cost. A selected session's **context** is the last percentage reported for that stream,
+  not the sum of tokens processed. The alert threshold is 90%.
+- **Reported USD** uses the amount Pi provides. It can reflect model rates or provider
+  accounting, not necessarily what you pay on a subscription. A reported zero can also
+  reflect unconfigured rates. Flow never prices a call from the model name on a node.
+  On Pi versions that report it, the amount is marked **Provider-reported** or
+  **Catalog-priced** (Pi's list rate). Otherwise its origin stays unknown. Neither is an invoice.
+- **Model** is the one each response names, or the requested one when Pi reports no other name.
+  Changing model later does not rewrite earlier samples. **Reasoning** appears under Output
+  when the provider reports it and is already counted there. A retry in the main session is
+  its own sample, so a failed response keeps its model and any usage it reported.
+- **Delegated run** uses the structured receipt on pi-persona's `intercom` and `delegate`
+  results. One collected run gets its own row and a link to its node. A collected council is
+  also one run: its amount covers every member. Batch and script totals cover several runs.
+  Flow never divides either. A run can include retries on other
+  models, so Flow does not assign its amount to one. A run you have not collected is missing
+  here, not free. Flow lists finished runs that no receipt names; some may be inside a batch total.
+- **Attempts** break a delegated run into its engine calls: a provider that failed before another
+  answered, a council member re-run on the main model, a format correction. They come from
+  pi-persona's telemetry log, so they also cover runs nobody collected and results collected while
+  Flow was closed. They explain a run's total and are **never added** to Usage. Flow says when a
+  result and its attempts differ, or when earlier attempts are no longer retained. This needs a
+  pi-persona release after 3.2.1; with older ones you see the run total only. Child usage is
+  counted once, on the result that reports it.
+- **Partial** means only some samples have amounts. For example, **2 of 3** means one
+  amount is missing, not that two thirds of the bill is known. Missing amounts do not
+  count as zero. Shares in USD use only reported amounts. A full event window or a
+  sequence gap is a separate warning about workspace history, not a count of lost samples.
 
 The ledgers include retained history for closed streams. Usage and job observations
 come from new Pi `message_end` events while this viewer is attached. They are kept in
 the service's bounded in-memory event window, **not** added to Persona's logs. Detaching,
 queue loss, expiry or restarting the service can leave gaps. No prior session file is
-opened to backfill them. Usage includes assistant messages and explicit `toolResult.usage`
-(which can include delegated work); it excludes unreported worker spend and is not a
-per-worker or provider billing ledger. Standalone Pi observations are visible without a
+opened to backfill them. Usage includes assistant messages, explicit `toolResult.usage`
+(which can include delegated work) and the usage of Pi's own compactions and branch summaries.
+It excludes unreported worker spend and usage that Pi only writes to its session file, such as
+a pi-persona handoff or cache warming. It is not a provider billing ledger. Standalone Pi observations are visible without a
 session filter. For scoped views only the corresponding `pi-persona` stream qualifies,
 not a different producer that happens to use the same session ID. The channel filter
 applies to messages only.
@@ -245,6 +349,7 @@ applies to messages only.
 - Reporting Pi/plugin instances: display name, persona/model when supplied, context pressure
   and liveness.
 - Nested workers, councils and flow phases, with their tool calls.
+- Tokens and reported cost by session, model, source and delegated run, with what is missing.
 - Intercom traffic within one supervisor's run and exocom traffic between independent sessions.
 - A bounded event timeline with live view and replay.
 - A selected-node inspector with tool history and safe traffic metadata: direction, channel,
@@ -256,7 +361,7 @@ agent name is not enough to identify an older run safely. Tools without a known 
 remain under their stream, marked **Unresolved** with their reported agent ID. A tool
 inspector lists only calls with the same exact owner key.
 
-Duplicate supervisor names are disambiguated in the instance selector. The graph scrolls
+Duplicate supervisor names are disambiguated in the stream selector. The graph scrolls
 when many instances or workers exceed the viewport. Inspector lists disclose their limits
 and can reveal more retained items.
 
@@ -304,6 +409,8 @@ the dashboard off-host.
 pi-persona reports metadata only: no prompts, model output, tool arguments, paths, secrets or
 message bodies. For every plugin, Flow keeps only the known fields of known events. Entries in
 a peer list can keep extra fields, except those with sensitive names. Names and labels are shown
-as the plugin sent them.
+as the plugin sent them. Flow's own usage samples carry counters, an amount, provider and model
+names, and a run ID. Names that look like an absolute path, URL, file or credential are dropped. This data
+stays in the local service's memory; Flow keeps no usage history on disk.
 
 [Changes](https://github.com/AeonDave/pi-persona-flow/blob/main/CHANGELOG.md) · [Development](https://github.com/AeonDave/pi-persona-flow/blob/main/docs/DEVELOPMENT.md) · [Service design](https://github.com/AeonDave/pi-persona-flow/blob/main/docs/SHARED_SERVICE.md) · [MIT license](https://github.com/AeonDave/pi-persona-flow/blob/main/LICENSE)

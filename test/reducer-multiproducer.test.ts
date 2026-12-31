@@ -109,11 +109,11 @@ test("crashed stale-stream retention is bounded without evicting a recent active
   assert.ok(Object.values(state.instances).filter((instance) => instance.status === "stale").length <= 256);
 });
 
-test("instance stop terminalizes tools left running by a crashed producer", () => {
+test("instance stop closes tools left running without claiming they failed", () => {
   let state = createGraphState();
   state = reduceTelemetry(state, event("a", "tool.started", { callId: "tc", agentId: "supervisor", name: "delegate", status: "running" }));
   state = reduceTelemetry(state, event("a", "instance.stopped", { reason: "crash" }, 2));
-  assert.equal(state.tools[entityKey("a", "s", "tc")]?.status, "failed");
+  assert.equal(state.tools[entityKey("a", "s", "tc")]?.status, "no outcome");
   assert.equal(state.tools[entityKey("a", "s", "tc")]?.endedAt, 2);
 });
 

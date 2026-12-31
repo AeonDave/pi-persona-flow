@@ -75,6 +75,9 @@ function mockPi(options: FlowExtensionOptions = {}, disabled = false) {
     endMessage: (message: unknown, ctx = context) => (
       handlers.get("message_end") as (event: unknown, ctx: ExtensionContext) => unknown
     )({ type: "message_end", message }, ctx),
+    hook: (name: "session_compact" | "session_tree", event: object, ctx = context) => (
+      handlers.get(name) as (event: unknown, ctx: ExtensionContext) => unknown
+    )(event, ctx),
     collectSettings: () => {
       const values: Array<{ id: string; settings: unknown }> = [];
       for (const handler of publicSubscriptions.get(FLOW_SETTINGS_CHANNEL) ?? []) {
@@ -132,7 +135,7 @@ test("factory registers /dashboard, --no-flow, and only the hooks it uses", () =
   const m = mockPi();
   assert.deepEqual([...m.commands.keys()], ["dashboard"]);
   assert.deepEqual([...m.flags.keys()], ["no-flow"]);
-  assert.deepEqual([...m.handlers.keys()], ["session_start", "session_shutdown", "message_end"]);
+  assert.deepEqual([...m.handlers.keys()], ["session_start", "session_shutdown", "message_end", "session_compact", "session_tree"]);
   assert.equal(m.connections, 0, "factory construction does not start a service");
 });
 
@@ -300,6 +303,100 @@ test("session replacement fences stale contexts and starts a distinct usage stre
   assert.notEqual(old.id, replacement.id);
   assert.equal(old.seq, 1);
   assert.equal(replacement.seq, 1);
+});
+
+const compacted = (compactionEntry: unknown, fromExtension = false) => ({ type: "session_compact", compactionEntry, fromExtension });
+const navigated = (summaryEntry?: unknown, fromExtension = false) => ({ type: "session_tree", summaryEntry, fromExtension });
+const compaction = (id: string) => ({ type: "compaction", id, usage: usageCounts });
+const branchSummary = (id: string) => ({ type: "branch_summary", id, usage: usageCounts });
+const forbidden = () => assert.fail("ignored summary data was read");
+
+test("compaction and branch summaries add only usage to the message_end sequence", async () => {
+  const m = mockPi({ flushMs: 60_000 });
+  const sealed = (entry: object, cost: number) => Object.freeze({
+    ...entry, usage: Object.freeze({ ...usageCounts, cost: { total: cost } }),
+    get summary() { return forbidden(); }, get details() { return forbidden(); },
+    get systemMessage() { return forbidden(); },
+  });
+  const compact = sealed(compaction("0a1b2c3d"), 0.5);
+  const branch = sealed(branchSummary("4e5f6a7b"), 0.25);
+  try {
+    await m.start();
+    m.endMessage(assistantUsage);
+    assert.equal(m.hook("session_compact", compacted(compact)), undefined, "Flow must not steer compaction");
+    assert.equal(m.hook("session_tree", navigated(branch)), undefined, "Flow must not steer tree navigation");
+    m.hook("session_compact", compacted(compact));
+    m.hook("session_tree", navigated(branch));
+    m.hook("session_compact", { type: "session_compact", fromExtension: true, get compactionEntry() { return forbidden(); } });
+    m.hook("session_tree", { type: "session_tree", fromExtension: true, get summaryEntry() { return forbidden(); } });
+    m.hook("session_tree", navigated());
+    m.hook("session_compact", compacted({ type: "compaction", id: "11111111" }));
+    m.hook("session_tree", navigated({ type: "branch_summary", id: "22222222" }));
+    m.hook("session_compact", compacted({ ...compaction("33333333"), fromHook: true }));
+    m.hook("session_tree", navigated({ ...branchSummary("44444444"), fromHook: true }));
+    // Pi may omit the origin flag on tree events; only an explicit true is extension-made.
+    m.hook("session_tree", { type: "session_tree", summaryEntry: branchSummary("55555555") });
+    m.endMessage(assistantUsage);
+  } finally { await m.stop(); }
+  const events = m.published.flat() as TelemetryEvent<"flow.usage">[];
+  assert.deepEqual(events.map(({ seq, payload }) => [seq, payload]), [
+    { source: "assistant" },
+    { source: "compaction", costUsd: 0.5 },
+    { source: "branchSummary", costUsd: 0.25 },
+    { source: "branchSummary" },
+    { source: "assistant" },
+  ].map((expected, index) => [index + 1, { piSessionId: "mock-session", ...usageCounts, ...expected }]));
+  assert.equal(new Set(events.map(event => event.sessionId)).size, 1);
+  assert.deepEqual(m.notices, []);
+});
+
+test("summary hooks inspect nothing outside the live attachment", async () => {
+  const m = mockPi({ flushMs: 60_000 });
+  const next = { ...m.context, sessionManager: { ...m.context.sessionManager, getSessionId: () => "replacement" } };
+  const unreadable = { get fromExtension() { return forbidden(); }, get compactionEntry() { return forbidden(); }, get summaryEntry() { return forbidden(); } };
+  const ignored = (ctx = m.context) => {
+    m.hook("session_compact", unreadable, ctx);
+    m.hook("session_tree", unreadable, ctx);
+  };
+  try {
+    ignored();
+    await m.start();
+    ignored(next);
+    ignored({ ...m.context, cwd: join(tmpdir(), "foreign-workspace") });
+    m.hook("session_compact", compacted(compaction("0a1b2c3d")));
+    await m.command("stop");
+    ignored();
+    await m.start(next);
+    ignored();
+    m.hook("session_tree", navigated(branchSummary("4e5f6a7b")), next);
+    await m.stop();
+    ignored(next);
+  } finally { await m.stop(); }
+  const events = m.published.flat() as TelemetryEvent<"flow.usage">[];
+  assert.deepEqual(events.map(event => [event.seq, event.payload.piSessionId, event.payload.source]),
+    [[1, "mock-session", "compaction"], [1, "replacement", "branchSummary"]]);
+  assert.deepEqual(m.notices.filter(text => !text.includes("detached this session")), []);
+
+  const optedOut = mockPi({}, true);
+  await optedOut.start();
+  optedOut.hook("session_compact", unreadable);
+  optedOut.hook("session_tree", unreadable);
+  await optedOut.stop();
+  assert.equal(optedOut.connections, 0);
+  assert.deepEqual([...optedOut.published, ...optedOut.notices], []);
+});
+
+test("an unreadable summary warns once without its error and consumes no sequence", async () => {
+  const m = mockPi({ flushMs: 60_000 });
+  const broken = () => { throw new Error("CANARY"); };
+  try {
+    await m.start();
+    m.hook("session_compact", compacted({ type: "compaction", id: "0a1b2c3d", get usage() { return broken(); } }));
+    m.hook("session_tree", navigated({ type: "branch_summary", id: "4e5f6a7b", get usage() { return broken(); } }));
+    m.hook("session_compact", compacted(compaction("55555555")));
+  } finally { await m.stop(); }
+  assert.deepEqual(m.notices, ["pi-persona-flow: a message observation was unavailable; some activity may be missing."]);
+  assert.deepEqual((m.published.flat() as TelemetryEvent[]).map(event => event.seq), [1]);
 });
 
 test("automatic headless attachment keeps stdout clean", async () => {

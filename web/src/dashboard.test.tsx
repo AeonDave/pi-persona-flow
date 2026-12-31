@@ -169,6 +169,30 @@ describe("workspace-scoped dashboard connection", () => {
     expect(content.querySelector('[data-testid="connection"]')?.textContent).toBe("live");
   });
 
+  it("keeps the sequence when an older service forwards an attempt as a bare envelope", async () => {
+    oldUrl = window.location.href;
+    window.history.replaceState(null, "", "/?token=test-token&workspace=workspace-a");
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+      response(String(input).startsWith("/api/workspaces") ? catalog : snapshot("Alpha"))));
+    let view!: ReturnType<typeof useDashboard>;
+    function Capture() { view = useDashboard(); return null; }
+    host = document.createElement("div");
+    root = createRoot(host);
+    act(() => root!.render(createElement(Capture)));
+    await flush();
+    const source = FakeEventSource.instances[0]!;
+    const next = (seq: number, type: string, payload: object) => act(() => source.emit("telemetry", { cursor: seq, event: { ...started("Alpha"), id: `e-${seq}`, seq, type, payload } }));
+    next(2, "agent.attempt", {});
+    next(3, "instance.heartbeat", { contextPercent: 7 });
+    expect(view.error).toBeUndefined();
+    expect(view.graph.gaps).toEqual({});
+    expect(view.graph.instances["pi-persona::shared-session-id"]?.contextPercent).toBe(7);
+    // Only the bare envelope is forgiven: a damaged attempt is still an unreadable frame.
+    next(4, "agent.attempt", { agentId: "a" });
+    expect(view.error).toContain("unreadable");
+  });
+
   it("retains native stream retries while EventSource is still connecting", async () => {
     oldUrl = window.location.href;
     window.history.replaceState(null, "", "/?token=test-token&workspace=workspace-a");

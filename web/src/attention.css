@@ -1,6 +1,12 @@
 .attention-toggle[data-quiet="true"] { background: transparent; border-color: var(--edge); color: var(--muted); }
 .attention-toggle[data-quiet="true"] b { background: var(--raised); }
 .attention-toggle em { color: var(--violet); font: 600 12px var(--mono); }
+.attention-return {
+  display: inline-flex; align-items: center; align-self: flex-start; flex: none; gap: 6px;
+  max-width: 100%; min-height: 34px; margin-top: 8px; padding: 4px 8px; border-radius: 6px;
+  color: var(--accent); background: var(--accent-dim); font-size: 13px;
+}
+.attention-return:hover { color: var(--text); background: var(--raised); }
 .inbox-preview { display: flex; justify-content: space-between; align-items: center; width: 100%; color: var(--muted); padding: 0 0 9px; font-size: 13px; font-weight: 600; border-bottom: 1px solid var(--line); }
 .inbox-preview:hover { color: var(--accent); }
 @media (min-width: 1101px) {
@@ -22,8 +28,7 @@
 .signal-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 18px; scrollbar-gutter: stable; }
 .signal-list .history-more { padding: 10px 0 18px; }
 .signal { --signal: var(--amber); display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 10px; padding: 17px 0; position: relative; }
-.signal[data-kind="agent"] { --signal: var(--red); }
-.signal[data-kind="message"] { --signal: var(--violet); }
+.signal:is([data-kind="agent"], [data-kind="message"], [data-kind="tools"]) { --signal: var(--red); }
 .signal[data-muted="true"] { --signal: var(--muted); }
 .signal-icon { display: grid; place-items: center; color: var(--signal); width: 26px; height: 26px; border-radius: 50%; background: color-mix(in srgb, currentColor 11%, transparent); }
 .signal:has(+ .signal)::before { content: ""; position: absolute; top: 47px; bottom: -13px; left: 12px; width: 1px; background: var(--edge); }

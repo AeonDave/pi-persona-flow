@@ -1,5 +1,5 @@
 /** Human labels never serve as routing identities. */
-import { entityKey, type AgentView, type GraphState, type InstanceView, type MessageView, type ToolView } from "../../src/reducer";
+import { entityKey, terminalTool, type AgentView, type GraphState, type InstanceView, type MessageView, type ToolView } from "../../src/reducer";
 import type { MessageStatus } from "../../shared/protocol";
 import type { WorkspaceSummary } from "../../shared/workspaces";
 import { instanceKeyForPeer, type ConnectionState } from "./state";
@@ -7,7 +7,8 @@ import { instanceKeyForPeer, type ConnectionState } from "./state";
 export type EntityId = { type: "instance" | "agent" | "peer" | "tool"; key: string };
 const MAX_CANVAS_TOOLS = 3;
 export function connectionPresentation(connection: ConnectionState): { label: string; className: string; dotClassName: string } {
-  return { label: connection.toUpperCase(), className: `connection-${connection}`, dotClassName: `status-${connection}` };
+  // "LIVE" is the replay control's word: this one is about the link, which also stays up in review.
+  return { label: connection === "live" ? "CONNECTED" : connection.toUpperCase(), className: `connection-${connection}`, dotClassName: `status-${connection}` };
 }
 
 /** The producer publishes `queued` for an open send and replaces that same id when the result lands.
@@ -22,7 +23,7 @@ export function shouldAnimateTraffic(active: boolean, reducedMotion: boolean): b
 
 /** Intercom endpoints are `producer::session::agentId`; the instance card is `producer::session`.
  *  Matching only the exact key left the instance inspector empty for the traffic it owns. */
-function messageBelongsToSelection(message: MessageView, selected: EntityId): boolean {
+export function messageBelongsToSelection(message: MessageView, selected: EntityId): boolean {
   if (selected.type === "tool") return false;
   if (selected.type === "agent" && message.channel !== "intercom") return false;
   if (selected.type === "peer" && message.channel !== "exocom") return false;
@@ -91,34 +92,42 @@ export function unresolvedOwner(tool: ToolView, graph: GraphState): boolean {
   return !graph.agents[tool.agentKey] && !(tool.producerId === "pi-persona" && tool.agentId === "supervisor");
 }
 
-export function liveTool(status: string): boolean {
-  return status !== "done" && status !== "failed";
+type ToolState = Pick<ToolView, "status" | "endedAt">;
+
+export function liveTool(tool: ToolState): boolean {
+  return !terminalTool(tool);
 }
 
-function canvasTool(status: string): boolean {
-  return liveTool(status) || status === "failed";
+/** The session closed before the call reported a result: neither a success nor a failure. */
+export function withoutOutcome(tool: ToolState): boolean {
+  return terminalTool(tool) && tool.status !== "done" && tool.status !== "failed";
+}
+
+function canvasTool(tool: ToolState): boolean {
+  return liveTool(tool) || tool.status === "failed";
 }
 
 function byToolRank(a: ToolView, b: ToolView): number {
-  const rank = (status: string): number => liveTool(status) ? 0 : status === "failed" ? 1 : 2;
-  return rank(a.status) - rank(b.status) || b.startedAt - a.startedAt || a.key.localeCompare(b.key);
+  const rank = (tool: ToolState): number => liveTool(tool) ? 0 : tool.status === "failed" ? 1 : 2;
+  return rank(a) - rank(b) || b.startedAt - a.startedAt || a.key.localeCompare(b.key);
 }
 
 /** Canvas chips are live work and failures only. Successful history belongs in the inspector,
  *  not as a ring of anonymous dots around a finished subagent. */
 export function rankCanvasTools(tools: readonly ToolView[]): { visible: ToolView[]; hidden: number } {
-  const ranked = tools.filter((tool) => canvasTool(tool.status)).sort(byToolRank);
+  const ranked = tools.filter(canvasTool).sort(byToolRank);
   const visible = ranked.slice(0, MAX_CANVAS_TOOLS);
   return { visible, hidden: Math.max(0, ranked.length - visible.length) };
 }
 
-export function toolStats(tools: readonly ToolView[]): { total: number; failed: number; running: number } {
-  let failed = 0, running = 0;
+export function toolStats(tools: readonly ToolView[]): { total: number; failed: number; running: number; noOutcome: number } {
+  let failed = 0, running = 0, noOutcome = 0;
   for (const tool of tools) {
     if (tool.status === "failed") failed += 1;
-    else if (liveTool(tool.status)) running += 1;
+    else if (liveTool(tool)) running += 1;
+    else if (withoutOutcome(tool)) noOutcome += 1;
   }
-  return { total: tools.length, failed, running };
+  return { total: tools.length, failed, running, noOutcome };
 }
 
 /** Producer labels often already append the model (`name · glm-5.3`). The card draws the model
@@ -156,7 +165,7 @@ export function summaryLine(model: string | undefined, stats: { total: number; f
   if (named) parts.push(named);
   if (stats.failed) parts.push(`${stats.failed} failed`);
   if (stats.running) parts.push(`${stats.running} live`);
-  else if (!stats.failed && stats.total) parts.push(`${stats.total} tool${stats.total === 1 ? "" : "s"}`);
+  else if (!stats.failed && stats.total) parts.push(`${stats.total} call${stats.total === 1 ? "" : "s"}`);
   // The producer tells us whether this instance joined the peer plane. Without it the canvas
   // only reveals Exocom once traffic happens, so an idle-but-joined instance looked isolated.
   if (exocomEnabled) parts.push("exocom");
@@ -220,7 +229,7 @@ export function instanceOptionLabel(instance: InstanceView, instances: readonly 
 }
 
 export function instanceCanvasCaption(instance: Pick<InstanceView, "exocomEnabled"> | undefined): string {
-  return instance?.exocomEnabled ? "PI INSTANCE / EXOCOM" : "PI INSTANCE";
+  return instance?.exocomEnabled ? "STREAM / EXOCOM" : "STREAM";
 }
 
 export function workspaceOptionLabel(workspace: WorkspaceSummary, workspaces: readonly WorkspaceSummary[]): string {

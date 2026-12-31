@@ -58,7 +58,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: AeonDave/pi-persona
-          ref: 56f17602570b61041d6cc9baf0f41d72f2e81273 # v3.1.1
+          ref: 93c7979e831e89c089084308aba1cd9527f62376 # after v3.2.1: first commit with agent.attempt
           path: pi-persona
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

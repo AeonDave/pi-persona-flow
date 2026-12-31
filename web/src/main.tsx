@@ -4,6 +4,7 @@ import App from "./App";
 import "./styles.css";
 import "./panels.css";
 import "./activity.css";
+import "./usage/usage.css";
 import "./attention.css";
 
 createRoot(document.getElementById("root")!).render(

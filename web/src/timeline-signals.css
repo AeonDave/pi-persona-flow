@@ -1,0 +1,23 @@
+/* Loaded with the component, before panels.css: the .timeline prefix keeps these rules in force. */
+.timeline .timeline-signals { display: flex; margin-left: auto; }
+.timeline .timeline-signals .icon-button { width: 28px; height: 28px; }
+.timeline .timeline-signals [aria-disabled="true"] { cursor: default; opacity: .48; color: var(--muted); background: none; }
+/* A pip above the rail, clear of the thumb. Failures are diamonds, waits and context pressure are dots. */
+.timeline .ticks [data-signal]::after {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 5px; height: 5px; margin: -14px 0 0 -2.5px;
+  border-radius: 50%; background: var(--amber);
+}
+.timeline .ticks :is([data-signal="tool"], [data-signal="agent"], [data-signal="message"])::after {
+  border-radius: 1px; background: var(--red); transform: rotate(45deg);
+}
+.timeline .ticks [data-signal][data-past="false"]::after { opacity: .6; }
+.timeline .event-pills [data-signal] { flex: none; max-width: 100%; color: var(--amber); }
+.timeline .event-pills :is([data-signal="tool"], [data-signal="agent"], [data-signal="message"]) { color: var(--red); }
+
+@media (max-width: 760px) {
+  .timeline .timeline-title svg { display: none; }
+  .timeline .timeline-signals .icon-button { width: 32px; height: 32px; }
+  /* One row only: the reason stands in for the event type, which stays in the slider's value text. */
+  .timeline .event-pills [data-signal] { flex: 0 1 auto; }
+  .timeline .event-pills [data-signal] + span { display: none; }
+}

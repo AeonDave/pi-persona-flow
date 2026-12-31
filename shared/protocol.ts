@@ -1,4 +1,6 @@
 import { projectJob, type JobObservation } from "./job.ts";
+import { projectUsageObservation, type UsageObservation } from "./usage.ts";
+export { isUsageCostUsd, type UsageObservation } from "./usage.ts";
 
 /** Vendor-neutral telemetry wire contract with a common lifecycle vocabulary. */
 export const TELEMETRY_VERSION = 2 as const;
@@ -44,6 +46,25 @@ export interface AgentDescriptor {
   model?: string;
 }
 
+/** One engine call of a delegated worker, with the usage of that call alone. Retries and fallback routes
+ *  are summed into the run's own result; attempts break that sum down and must never be added to it. */
+export interface AttemptDescriptor {
+  agentId: string;
+  /** Position among this worker's calls, from 1. A first observation above 1 means earlier ones are missing. */
+  attempt: number;
+  status: "done" | "failed" | "stopped";
+  /** The `provider/id` the engine ran, not a name taken from the provider's response. */
+  model?: string;
+  /** Why it did not succeed; never present on `done`. */
+  failureKind?: string;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  /** Absent when no positive amount was reported: an unpriced call and a free one look the same. */
+  costUsd?: number;
+}
+
 export interface ToolDescriptor {
   callId: string;
   agentId: string;
@@ -78,16 +99,7 @@ export interface PeerDescriptor {
   received: number;
 }
 
-/** One live Pi message's usage, not a session total. No content or provider metadata. */
-export interface UsageObservation {
-  piSessionId: string;
-  source: "assistant" | "toolResult";
-  input: number;
-  output: number;
-  cacheRead: number;
-  cacheWrite: number;
-  costUsd?: number;
-}
+
 
 export type KnownTelemetryEventType =
   | "instance.started"
@@ -96,6 +108,7 @@ export type KnownTelemetryEventType =
   | "instance.stopped"
   | "agent.added"
   | "agent.updated"
+  | "agent.attempt"
   | "agent.removed"
   | "agent.cleared"
   | "tool.started"
@@ -115,6 +128,7 @@ export interface TelemetryPayloadByType {
   "instance.stopped": { reason: string };
   "agent.added": AgentDescriptor;
   "agent.updated": { id: string; patch: Partial<AgentDescriptor> };
+  "agent.attempt": AttemptDescriptor;
   "agent.removed": { id: string; status?: AgentStatus; review?: ReviewSummary };
   "agent.cleared": Record<string, never>;
   "tool.started": ToolDescriptor;
@@ -150,7 +164,7 @@ export type TelemetryEvent<T extends TelemetryEventType = TelemetryEventType> = 
 // Common events are available to every producer, including legacy v1. Flow's usage is not.
 const TYPES = new Set<KnownTelemetryEventType>([
   "instance.started", "instance.updated", "instance.heartbeat", "instance.stopped",
-  "agent.added", "agent.updated", "agent.removed", "agent.cleared",
+  "agent.added", "agent.updated", "agent.attempt", "agent.removed", "agent.cleared",
   "tool.started", "tool.finished",
   "message.sent", "message.received", "message.replied", "peers.snapshot",
 ]);
@@ -189,6 +203,7 @@ const KNOWN_FIELDS: Record<string, readonly string[]> = {
 
 /** Known events are allowlisted; unknown producers own their payload schema and are not rendered raw. */
 export function projectTelemetryPayload(type: string, value: unknown): Record<string, unknown> {
+  if (type === "agent.attempt") return projectAttempt(value);
   const safe = sanitizeTelemetryPayload(value);
   if (!safe || typeof safe !== "object" || Array.isArray(safe)) return {};
   const fields = KNOWN_FIELDS[type];
@@ -203,6 +218,25 @@ export function projectTelemetryPayload(type: string, value: unknown): Record<st
     if (review) projected.review = review;
   }
   return projected;
+}
+
+const ATTEMPT_COUNTERS = ["input", "output", "cacheRead", "cacheWrite"] as const;
+const FAILURE_KIND = /^[a-z][a-z-]{0,63}$/;
+
+/** Closed projection, taken before the name filter: here `output` is a counter, and a counter is only
+ *  ever a number. An unusable optional field is dropped; a missing counter rejects the event later,
+ *  because a zero put in its place would read as a free call. */
+function projectAttempt(raw: unknown): Record<string, unknown> {
+  const value = objectPayload(raw);
+  if (!value) return {};
+  const { model, failureKind, costUsd } = value;
+  const out: Record<string, unknown> = {};
+  for (const key of ["agentId", "status"]) if (typeof value[key] === "string") out[key] = value[key];
+  for (const key of ["attempt", ...ATTEMPT_COUNTERS]) if (typeof value[key] === "number") out[key] = value[key];
+  if (model !== undefined && stringField(value, "model")) out.model = model;
+  if (value.status !== "done" && typeof failureKind === "string" && FAILURE_KIND.test(failureKind)) out.failureKind = failureKind;
+  if (typeof costUsd === "number" && Number.isFinite(costUsd) && costUsd > 0) out.costUsd = costUsd;
+  return out;
 }
 
 /** Bad optional metadata must not drop a valid removal or masquerade as zero open issues. */
@@ -237,30 +271,7 @@ function count(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 8;
 }
 
-const USAGE_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/;
-const MAX_USAGE_COUNT = 1_000_000_000;
-const MAX_USAGE_COST_USD = 1_000_000;
 
-function isUsageCount(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= MAX_USAGE_COUNT;
-}
-
-export function isUsageCostUsd(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= MAX_USAGE_COST_USD;
-}
-
-function projectUsageObservation(value: unknown): UsageObservation | undefined {
-  const payload = objectPayload(value);
-  if (!payload) return undefined;
-  // In particular, `output` is reserved by the general sanitizer. Copy these validated
-  // scalars directly without passing any attached data through that sanitizer.
-  const { piSessionId, source, input, output, cacheRead, cacheWrite, costUsd } = payload;
-  if (typeof piSessionId !== "string" || !USAGE_SESSION_ID.test(piSessionId)
-    || (source !== "assistant" && source !== "toolResult")
-    || !isUsageCount(input) || !isUsageCount(output) || !isUsageCount(cacheRead) || !isUsageCount(cacheWrite)
-    || (costUsd !== undefined && !isUsageCostUsd(costUsd))) return undefined;
-  return { piSessionId, source, input, output, cacheRead, cacheWrite, ...(costUsd === undefined ? {} : { costUsd }) };
-}
 
 export function isKnownTelemetryEvent(event: TelemetryEvent): event is KnownTelemetryEvent {
   // A snapshot from an older service may have retained only the envelope.
@@ -282,6 +293,11 @@ function numberField(payload: Record<string, unknown>, key: string, opts: { inte
   if (opts.integer && !Number.isSafeInteger(payload[key])) return false;
   return (opts.min === undefined || payload[key] >= opts.min) && (opts.max === undefined || payload[key] <= opts.max);
 }
+/** Unlike `numberField`, absence is not acceptable. */
+function wholeNumber(payload: Record<string, unknown>, key: string, min: number): boolean {
+  const value = payload[key];
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= min;
+}
 /** A start event may name its in-flight state with the producer's own word — `terminalTool` in the
  *  consumer classifies by denylist and the descriptor type is open — but it may not claim to be over. */
 const TERMINAL_TOOL_STATUS = ["done", "failed"];
@@ -295,6 +311,7 @@ function validKnownPayload(type: string, payload: Record<string, unknown>): bool
     const patch = objectPayload(payload.patch);
     return stringField(payload, "id") && patch !== undefined && Object.entries(patch).every(([key, value]) => ["label", "kind", "status", "parentId", "agent", "persona", "model"].includes(key) ? typeof value === "string" : false);
   }
+  if (type === "agent.attempt") return stringField(payload, "agentId") && ["done", "failed", "stopped"].includes(payload.status as string) && wholeNumber(payload, "attempt", 1) && ATTEMPT_COUNTERS.every((key) => wholeNumber(payload, key, 0));
   if (type === "agent.removed") return stringField(payload, "id") && (payload.status === undefined || ["done", "failed", "stopped"].includes(payload.status as string));
   if (type === "tool.started") return stringField(payload, "callId") && stringField(payload, "agentId") && stringField(payload, "name") && stringField(payload, "status") && !TERMINAL_TOOL_STATUS.includes(payload.status as string);
   if (type === "tool.finished") return stringField(payload, "callId") && stringField(payload, "agentId") && stringField(payload, "name") && ["done", "failed"].includes(payload.status as string) && numberField(payload, "durationMs", { min: 0 });
@@ -323,7 +340,8 @@ export function parseTelemetryEvent(value: unknown): TelemetryEvent | undefined 
   const rawPayload = objectPayload(e.payload);
   if (!rawPayload) return undefined;
   const common = TYPES.has(e.type as KnownTelemetryEventType);
-  if (legacy && !common) return undefined;
+  // v1 predates attempts: a legacy record claiming one is not a record any producer wrote.
+  if (legacy && (!common || e.type === "agent.attempt")) return undefined;
   const producerId = legacy ? "pi-persona" : e.producerId;
   const producerVersion = legacy ? "legacy-v1" : e.producerVersion;
   if (typeof producerId !== "string" || producerId.length === 0 || producerId.length > 96 || !SAFE_ID.test(producerId)) return undefined;

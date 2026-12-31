@@ -25,7 +25,7 @@ async (page) => {
   await sessionTotal.waitFor({ state: "visible" });
   if (await page.getByRole("button", { name: /^agent Client / }).count()) throw new Error("old workspace cards leaked across selection");
   await inspector.getByRole("heading", { name: "Overview", exact: true }).waitFor();
-  if (!(await page.getByText("NOW / FOLLOWING RECORDED ORDER", { exact: true }).isVisible())) throw new Error("replay state did not reset on workspace switch");
+  if (!(await page.getByText("NOW / FOLLOWING LATEST EVENT", { exact: true }).isVisible())) throw new Error("replay state did not reset on workspace switch");
   if (await page.evaluate(() => new URL(location.href).searchParams.get("workspace")) !== api.id) throw new Error("selection was not retained in URL");
   await page.reload();
   await page.getByRole("button", { name: /^agent API worker 1, waiting/ }).waitFor();
@@ -55,7 +55,7 @@ async (page) => {
   });
   await inspector.getByRole("button", { name: "Close inspector" }).click();
   await page.getByRole("button", { name: /Needs attention: 1 here, 1 in other/ }).click();
-  const alerts = page.getByRole("complementary", { name: "Attention center" });
+  const alerts = page.getByRole("complementary", { name: "Needs attention" });
   await alerts.getByText("Client worker 1", { exact: true }).waitFor();
   await page.screenshot({ path: "test-results/flow-attention-mobile.png" });
   await alerts.getByRole("button", { name: /Open alerts in api/ }).click();

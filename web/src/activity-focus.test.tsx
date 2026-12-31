@@ -2,7 +2,8 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import type { GraphState } from "../../src/reducer";
+import { createGraphState, reduceTelemetry, type GraphState } from "../../src/reducer";
+import type { TelemetryEvent } from "../../shared/protocol";
 import { TraceView, TrafficView } from "./Activity";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -62,4 +63,16 @@ it("focuses traffic exactly, intersects search, and invokes clear", () => {
   expect(host.textContent).toContain("1 observation"); expect(host.textContent).toContain("Q");
   traffic({ entity: { type: "instance", key: "p::s" }, messageKey: "missing" });
   expect(host.textContent).toContain("0 observations");
+});
+
+it("traces a call the session closed on without a failure, a duration or a longer bar", () => {
+  const push = (g: GraphState, seq: number, type: string, payload: object) => reduceTelemetry(g, { version: 2, id: `t-${seq}`, producerId: "p",
+    producerVersion: "1", sessionId: "s", workspaceId: "0123456789abcdef01234567", ts: seq * 1000, seq, type, payload } as TelemetryEvent);
+  let closed = push(createGraphState(), 1, "tool.started", { callId: "t", agentId: "a", name: "read", status: "running" });
+  closed = push(closed, 2, "instance.stopped", { reason: "closed" });
+  act(() => root.render(createElement(TraceView, { graph: closed, onSelect: select, scoped: false })));
+  const row = host.querySelector("button.trace-row")!;
+  expect(row.lastElementChild!.textContent).toBe(" no outcome—");
+  expect(row.getAttribute("title")).toContain("#1 → #1");
+  expect(row.querySelector("[data-status=failed]")).toBeNull();
 });
