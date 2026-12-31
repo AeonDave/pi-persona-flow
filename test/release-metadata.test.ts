@@ -9,6 +9,11 @@ function json(relative: string) {
 test("the dashboard qualifies Pi 1.0 and ships its web UI without host copies", () => {
 	const manifest = json("../package.json");
 	const lock = json("../package-lock.json");
+	assert.equal(manifest.name, "@aeondave/pi-persona-flow");
+	assert.equal(lock.name, manifest.name);
+	assert.equal(lock.packages[""].name, manifest.name);
+	assert.equal(manifest.publishConfig.access, "public");
+	assert.ok(manifest.keywords.includes("pi-package"));
 	assert.equal(manifest.engines.node, ">=22.19.0");
 	assert.equal(lock.version, manifest.version);
 	assert.equal(lock.packages[""].version, manifest.version);
@@ -19,6 +24,7 @@ test("the dashboard qualifies Pi 1.0 and ships its web UI without host copies", 
 	assert.equal(manifest.dependencies?.["@earendil-works/pi-coding-agent"], undefined);
 	assert.deepEqual(manifest.pi.extensions, ["./src/extension.ts"]);
 	assert.ok(manifest.files.includes("dist/web"));
+	assert.ok(manifest.files.includes("dist/service.mjs"), "npm installs need a native JavaScript service");
 	assert.match(manifest.scripts.test, /--import \.\/test\/setup\/hermetic-env\.ts/);
 });
 
@@ -40,6 +46,7 @@ test("CI covers all desktop platforms with audit, backend, frontend and build ga
   assert.match(workflow, /node-version: 22\.19\.0/);
   assert.match(workflow, /^\s+npm install .*@earendil-works\/pi-coding-agent@1\.12\.0\s*$/m);
   assert.match(workflow, /node --import tsx scripts\/qualify-host\.mjs/);
+  assert.match(workflow, /scripts\/qualify-package\.ts .*node_modules\/@aeondave\/pi-persona-flow\/src\/extension\.ts/);
   assert.match(workflow, /node-version: 26\./);
   assert.match(workflow, /repository: AeonDave\/pi-persona\s+ref: [a-f0-9]{40}\b/);
   assert.match(workflow, /scripts\/qualify-host\.mjs .*pi-persona\/src\/extension\.ts/);

@@ -42,6 +42,8 @@ contract; README documents the local trust boundary.
 
 Fresh typecheck, backend/web suites, build, both audits and `npm pack --dry-run`. Exercise the real Pi
 SDK tests and the compiled dashboard, not only mocks. Rebuild tracked `dist/web` after final web edits.
+For npm, also test the packed `@aeondave/pi-persona-flow` under `node_modules` as in CI. It must
+ship `dist/service.mjs` from the build, not the native TypeScript service entry. Git runs source.
 Tests use an isolated Pi profile; never read or mutate the operator's memory, auth or telemetry.
 Join owned writers/listeners/clients before removing exact temporary roots; fixture directories
 must be cleaned on success and failure, including on Windows. Never bulk-delete the system temp root.

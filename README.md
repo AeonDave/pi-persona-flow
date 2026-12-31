@@ -26,19 +26,26 @@ Flow requires **Pi 1.0.0+** and **Node.js 22.19.0+** on Windows, Linux or macOS.
 Current pi-persona releases require **Pi 1.12.0+** and **Node.js 26+**. Without pi-persona or
 another compatible plugin, the dashboard shows only session counts and token usage.
 
+Install the dashboard from [npm](https://www.npmjs.com/package/@aeondave/pi-persona-flow):
+
 ```bash
-# Optional: reports the workers, tools and messages shown in the dashboard
+pi install npm:@aeondave/pi-persona-flow
+```
+
+Optional: install [pi-persona](https://github.com/AeonDave/pi-persona) for worker, tool and message telemetry:
+
+```bash
 pi install npm:@aeondave/pi-persona
-
-# Dashboard
-pi install git:github.com/AeonDave/pi-persona-flow
 ```
 
-For a reproducible install of this stable release, pin the tag:
+| Dashboard source | Install |
+|---|---|
+| npm, pinned | `pi install npm:@aeondave/pi-persona-flow@0.4.4` |
+| Git, latest | `pi install git:github.com/AeonDave/pi-persona-flow` |
+| Git, pinned | `pi install git:github.com/AeonDave/pi-persona-flow@v0.4.4` |
 
-```bash
-pi install git:github.com/AeonDave/pi-persona-flow@v0.4.3
-```
+Use **one source** for the dashboard. If switching from Git or a local checkout, run
+`pi list` and remove the previous Flow source with `pi remove <source>` first.
 
 Restart Pi or run `/reload`. Flow attaches to one shared local service automatically,
 without opening browser tabs. Open the dashboard once:
@@ -54,11 +61,12 @@ nothing else to build or install.
 ## Update, turn off or uninstall
 
 ```bash
-pi update git:github.com/AeonDave/pi-persona-flow
+pi update npm:@aeondave/pi-persona-flow
 ```
 
-A pinned install stays on its tag; run `pi install` with the new tag to move it. A running
-dashboard keeps the old version. Close every Pi session and dashboard tab, wait about a minute,
+For a Git install, use `pi update git:github.com/AeonDave/pi-persona-flow` instead.
+A pinned install stays on its version or tag; run `pi install` with the new version or tag to move it.
+A running dashboard keeps the old version. Close every Pi session and dashboard tab, wait about a minute,
 then start Pi again.
 
 To stop Flow from connecting by default, turn off **Attach Flow by default** in
@@ -73,9 +81,10 @@ Then restart Pi or run `/reload`.
 To uninstall:
 
 ```bash
-pi remove git:github.com/AeonDave/pi-persona-flow
+pi remove npm:@aeondave/pi-persona-flow
 ```
 
+For a Git install, use `pi remove git:github.com/AeonDave/pi-persona-flow` instead.
 Also remove `--no-flow` from your scripts, because Pi rejects flags that no extension registers.
 Once all Pi sessions and dashboard tabs are closed, you can delete `~/.pi/agent/persona-flow/`.
 
@@ -295,4 +304,4 @@ message bodies. For every plugin, Flow keeps only the known fields of known even
 a peer list can keep extra fields, except those with sensitive names. Names and labels are shown
 as the plugin sent them.
 
-[Changes](CHANGELOG.md) · [Development](docs/DEVELOPMENT.md) · [Service design](docs/SHARED_SERVICE.md) · [MIT license](LICENSE)
+[Changes](https://github.com/AeonDave/pi-persona-flow/blob/main/CHANGELOG.md) · [Development](https://github.com/AeonDave/pi-persona-flow/blob/main/docs/DEVELOPMENT.md) · [Service design](https://github.com/AeonDave/pi-persona-flow/blob/main/docs/SHARED_SERVICE.md) · [MIT license](https://github.com/AeonDave/pi-persona-flow/blob/main/LICENSE)

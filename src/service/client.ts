@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import { request } from "node:http";
 import * as path from "node:path";
@@ -26,7 +27,8 @@ const LIVE_REQUEST_TIMEOUT_MS = 3_000;
 const MAX_CONTROL_BODY_BYTES = 16 * 1024;
 const MAX_INGEST_BODY_BYTES = 2 * 1024 * 1024;
 const RECLAIM_LOCK_SUFFIX = ".reclaim";
-const ENTRY_PATH = fileURLToPath(new URL("./entry.ts", import.meta.url));
+const SOURCE_ENTRY = fileURLToPath(new URL("./entry.ts", import.meta.url));
+const PACKAGED_ENTRY = fileURLToPath(new URL("../../dist/service.mjs", import.meta.url));
 
 export interface ConnectFlowServiceOptions {
 	agentDir: string;
@@ -437,7 +439,10 @@ function spawnDaemon(agentDir: string, port: number, idleMs?: number): ChildStat
 		const idleOverride = process.env.PI_PERSONA_FLOW_IDLE_MS;
 		if (idleOverride !== undefined) env.PI_PERSONA_FLOW_IDLE_MS = idleOverride;
 	}
-	const child = spawn(nodeExecutable, ["--experimental-strip-types", ENTRY_PATH, agentDir, String(port)], {
+	// Git and local checkouts always run the current source, even after packing.
+	// The npm archive contains only the compiled service, not its TS entry.
+	const entry = existsSync(SOURCE_ENTRY) ? ["--experimental-strip-types", SOURCE_ENTRY] : [PACKAGED_ENTRY];
+	const child = spawn(nodeExecutable, [...entry, agentDir, String(port)], {
 		cwd: agentDir,
 		detached: true,
 		windowsHide: true,

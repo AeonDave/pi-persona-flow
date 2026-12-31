@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "npm run typecheck && vite build",
+    "build:service": "vite build --ssr ../src/service/entry.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

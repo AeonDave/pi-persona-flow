@@ -34,6 +34,12 @@ jobs:
       - run: npm run test:all
       - run: npm run build
       - run: npm pack --dry-run
+      - name: Start the packed dashboard from an npm installation
+        shell: bash
+        run: |
+          npm pack --ignore-scripts
+          npm install --prefix "$RUNNER_TEMP/flow-install" --offline --ignore-scripts --legacy-peer-deps --no-audit --no-fund "$PWD"/aeondave-pi-persona-flow-*.tgz
+          node --import tsx --import ./test/setup/hermetic-env.ts scripts/qualify-package.ts "$RUNNER_TEMP/flow-install/node_modules/@aeondave/pi-persona-flow/src/extension.ts"
       - name: Qualify the current Pi host separately from the 1.0 SDK floor
         shell: bash
         run: |

@@ -57,9 +57,24 @@ producer/worker telemetry. Pass the optional theme's `src/index.ts` as the third
 exercise the real framed editor and event bus with a test UI and an intercepted OS launch.
 It is host-integration proof, not a live-provider quality test.
 
-After packing and extracting into a temporary directory, run
-`node --import tsx scripts/qualify-package.ts <package>/src/extension.ts` from this checkout to
-verify the host loader, shipped web assets and shutdown independently of source-tree resolution.
+## npm package
+
+Run `npm run build` before packing. It rebuilds the checked-in dashboard and generates
+`dist/service.mjs` from `src/service/entry.ts` using the existing Vite toolchain. The latter is a
+release artifact, not checked in. `npm pack` also rebuilds it via `prepack`. The npm archive
+includes the Pi adapter and the JavaScript service, not the service's TypeScript entry.
+No build, install script or extra runtime dependency is needed on users' machines.
+
+Test the tarball **under node_modules**, not just in an extracted folder: native Node refuses
+TypeScript stripping inside dependencies. The CI package step installs the archive offline with
+peer resolution disabled, then runs this command from the checkout:
+
+```bash
+node --import tsx --import ./test/setup/hermetic-env.ts scripts/qualify-package.ts <prefix>/node_modules/@aeondave/pi-persona-flow/src/extension.ts
+```
+
+This checks the Pi loader, detached service, shipped web assets and idle shutdown. Publish the
+verified archive with `npm publish ./aeondave-pi-persona-flow-<version>.tgz --access public`.
 
 ## Architecture
 

@@ -16,7 +16,7 @@ try {
   await h.bind();
   assert.deepEqual(h.widgets, []);
   const url = await h.dashboardUrl();
-  assert.ok(url);
+  assert.ok(url, "The installed extension did not start its detached dashboard");
   const response = await fetch(url);
   assert.equal(response.status, 200);
   const html = await response.text();
@@ -27,7 +27,7 @@ try {
   assert.ok((await asset.text()).length > 1000);
   await h.dispose();
   await assert.rejects(fetch(url));
-  console.log("PASS: extracted Flow package loaded in Pi 1.0; native detached service with no package node_modules served shipped HTML/JS and completed idle shutdown.");
+  console.log("PASS: Pi 1.0 loaded the packaged extension; the detached service served shipped HTML/JS and completed idle shutdown without bundled dependencies.");
 } finally {
   try { await h?.dispose(); }
   finally {

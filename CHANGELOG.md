@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.4.4](https://github.com/AeonDave/pi-persona-flow/compare/v0.4.3...v0.4.4) - 2026-12-31
+
+- Install the dashboard with `pi install npm:@aeondave/pi-persona-flow`. The npm package
+  ships the detached service as JavaScript because Node does not strip TypeScript inside
+  `node_modules`. Git and local checkouts still run the service from source.
+
 ## [0.4.3](https://github.com/AeonDave/pi-persona-flow/compare/v0.4.2...v0.4.3) - 2026-12-31
 
 - Keep Pi windows attached while a workspace catches up. Allow slow live requests more

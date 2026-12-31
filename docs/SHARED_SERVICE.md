@@ -11,7 +11,9 @@ and duplicate scans. Ending the first Pi must not end the other clients' dashboa
 
 The service is per canonical agent directory (one user/profile), not a system-wide Windows/systemd
 installation. It is a detached Node process, launched lazily by the extension. No runtime dependency
-on Pi or tsx is allowed in that process: the source uses Node 22.19+ native erasable TypeScript.
+on Pi or tsx is allowed in that process. Git and local checkouts use Node 22.19+ native erasable
+TypeScript. The npm package ships the same service as `dist/service.mjs` because native Node
+does not execute TypeScript under `node_modules`.
 Node-only modules own HTTP, files, stores and leases; Pi lifecycle/UI stays in `src/extension.ts`.
 Keep Pi 1.0 minimum-host tests and separately qualify the current Pi release pinned in CI.
 
@@ -78,7 +80,7 @@ malformed or proven-dead reclaimer fails closed rather than risking deletion of 
 lock. After confirming no Flow daemon or live Pi owns the profile, an operator may remove only that
 stale reclaim file and retry. Never remove a live owner's lock or the whole profile directory.
 
-The service entrypoint `src/service/entry.ts` accepts absolute agent-dir and desired-port arguments,
+The service entrypoint (`src/service/entry.ts`, bundled for npm) accepts absolute agent-dir and desired-port arguments,
 creates its own service ID/control token and descriptor, and owns descriptor cleanup on shutdown.
 The client launcher holds the startup lock until that descriptor authenticates. Spawn detached with
 hidden Windows window, ignored stdio and an error listener. A failed/cancelled attachment cannot

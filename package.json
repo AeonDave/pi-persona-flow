@@ -1,6 +1,6 @@
 {
-  "name": "pi-persona-flow",
-  "version": "0.4.3",
+  "name": "@aeondave/pi-persona-flow",
+  "version": "0.4.4",
   "private": false,
   "type": "module",
   "description": "Read-only local dashboard for Pi sessions, agents, tools and telemetry replay.",
@@ -31,9 +31,14 @@
   "bugs": {
     "url": "https://github.com/AeonDave/pi-persona-flow/issues"
   },
+  "publishConfig": {
+    "access": "public"
+  },
   "files": [
-    "src",
+    "src/*.ts",
+    "src/service/client.ts",
     "shared",
+    "dist/service.mjs",
     "dist/web",
     "README.md",
     "CHANGELOG.md",
@@ -51,7 +56,9 @@
     "web:test": "npm --prefix web test",
     "web:typecheck": "npm --prefix web run typecheck",
     "web:build": "npm --prefix web run build",
-    "build": "npm run typecheck && npm run web:build",
+    "build": "npm run typecheck && npm run web:build && npm run service:build",
+    "service:build": "npm --prefix web run build:service",
+    "prepack": "npm run service:build",
     "test:all": "npm test && npm run web:test",
     "typecheck:all": "npm run typecheck && npm run web:typecheck"
   },
